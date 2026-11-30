@@ -5,6 +5,13 @@ extension Notification.Name {
     static let egressWatchDashboardClosed = Notification.Name("EgressWatch.dashboardClosed")
 }
 
+private struct DashboardHeight: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
 struct Dashboard: View {
     @ObservedObject var monitor: Monitor
     let askStop: () -> Void
@@ -16,74 +23,147 @@ struct Dashboard: View {
     @EditorState private var editingInterval: Interval? = nil
     @FocusState private var intervalFieldFocused: Bool
 
+    private enum Section: String, CaseIterable {
+        case status = "Status", network = "Network", automation = "Automation"
+    }
+    @EditorState private var section = Section.status
+    var availableHeight: CGFloat?
+    var reportHeight: ((CGFloat) -> Void)?
+
+    init(monitor: Monitor, askStop: @escaping () -> Void) {
+        self.monitor = monitor
+        self.askStop = askStop
+    }
+
     var body: some View {
-        ScrollView(.vertical) {
-            content.fixedSize(horizontal: false, vertical: true)
+        Group {
+            if let availableHeight {
+                GeometryReader { viewport in
+                    // Choose the presentation against the display, not the previous
+                    // window height. This lets new rows grow the window naturally.
+                    ViewThatFits(in: .vertical) {
+                        measured(content())
+                        measured(content(tight: true))
+                        measured(compactContent)
+                    }
+                    .frame(width: viewport.size.width, height: availableHeight, alignment: .top)
+                }
+            } else {
+                content()
+            }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(colorScheme == .dark ? Color(red: 0.105, green: 0.109, blue: 0.106)
                                         : Color(red: 0.955, green: 0.953, blue: 0.943))
+        .onPreferenceChange(DashboardHeight.self) { height in
+            if height > 0 { reportHeight?(height) }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .egressWatchDashboardClosed, object: monitor)) { _ in
             cancelInterval()
         }
     }
 
-    private var content: some View {
-        VStack(spacing: 0) {
+    private func measured<V: View>(_ view: V) -> some View {
+        view.fixedSize(horizontal: false, vertical: true)
+            .background(GeometryReader { proxy in
+                Color.clear.preference(key: DashboardHeight.self, value: ceil(proxy.size.height))
+            })
+    }
+
+    private var hasIncident: Bool {
+        !monitor.activity.isEmpty || !monitor.clashActivity.isEmpty || monitor.remaining != nil
+    }
+
+    private func content(tight: Bool = false) -> some View {
+        let rowInset: CGFloat = tight ? 4 : 10
+        return VStack(spacing: 0) {
             statusCard
-            VStack(alignment: .leading, spacing: 13) {
-                if !monitor.activity.isEmpty || !monitor.clashActivity.isEmpty || monitor.remaining != nil { incident }
+            VStack(alignment: .leading, spacing: tight ? 8 : 13) {
+                if hasIncident { incident }
                 ipDetails
-                group(title: "Network") {
-                    row("globe", title: "IP check interval", detail: intervalHint(.ip)) {
-                        intervalEditor(.ip)
-                    }
-                    rowSeparator
-                    row("point.3.connected.trianglepath.dotted", title: "Clash check interval", detail: intervalHint(.clash)) {
-                        intervalEditor(.clash)
-                    }
-                    rowSeparator
-                    row("wifi", title: "Recovery Wi-Fi", detail: monitor.loadingNetworks
-                        ? "Loading saved networks…" : "Tried when offline or outside the US.") { networkMenu }
-                    if !monitor.networksMessage.isEmpty {
-                        Text(monitor.networksMessage)
-                            .font(.caption).foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(.leading, 46).padding(.bottom, 9)
-                    }
-                }
-                group(title: "Automation") {
-                    row("shield.lefthalf.filled", title: "Quit Claude on an unsafe exit",
-                        detail: "Quit Desktop and Code if the exit is still offline or outside the US 10 seconds after retrying Wi-Fi.") {
-                        Toggle("Quit Claude on an unsafe exit", isOn: $monitor.automatic)
-                            .labelsHidden().toggleStyle(.switch).controlSize(.small)
-                    }
-                    rowSeparator
-                    row("bolt.shield", title: "Quit Claude on Clash failure",
-                        detail: "Immediately quit active Claude sessions if Clash Verge stops or TUN is off.") {
-                        Toggle("Quit Claude on Clash failure", isOn: $monitor.protectClash)
-                            .labelsHidden().toggleStyle(.switch).controlSize(.small)
-                    }
-                    rowSeparator
-                    row("power", title: "Open at login") {
-                        Toggle("Open at login", isOn: Binding(get: {
-                            monitor.login == .enabled || monitor.login == .requiresApproval
-                        }, set: monitor.setLogin))
-                        .labelsHidden().toggleStyle(.switch).controlSize(.small)
-                    }
-                    if monitor.login == .requiresApproval {
-                        Button("Allow in System Settings") { SMAppService.openSystemSettingsLoginItems() }
-                            .buttonStyle(.link).font(.caption).padding(.leading, 46).padding(.bottom, 9)
-                    }
-                    if !monitor.loginMessage.isEmpty {
-                        Text(monitor.loginMessage).font(.caption).foregroundStyle(.secondary)
-                            .padding(.leading, 46).padding(.bottom, 9)
-                    }
-                }
+                network(rowInset: rowInset)
+                automation(rowInset: rowInset)
                 actions
             }
             .padding(.horizontal, 20)
-            .padding(.vertical, 14)
+            .padding(.vertical, tight ? 8 : 14)
+        }
+    }
+
+    private var compactContent: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Picker("Dashboard section", selection: $section) {
+                ForEach(Section.allCases, id: \.self) { item in
+                    Text(item.rawValue).tag(item)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .onChange(of: section) { _, _ in cancelInterval() }
+            if hasIncident { incident }
+            switch section {
+            case .status:
+                statusCard.clipShape(RoundedRectangle(cornerRadius: 10))
+                ipDetails
+            case .network:
+                network()
+            case .automation:
+                automation()
+            }
+            actions
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+    }
+
+    private func network(rowInset: CGFloat = 10) -> some View {
+        group(title: "Network") {
+            row("globe", inset: rowInset, title: "IP check interval", detail: intervalHint(.ip)) {
+                intervalEditor(.ip)
+            }
+            rowSeparator
+            row("point.3.connected.trianglepath.dotted", inset: rowInset, title: "Clash check interval", detail: intervalHint(.clash)) {
+                intervalEditor(.clash)
+            }
+            rowSeparator
+            row("wifi", inset: rowInset, title: "Recovery Wi-Fi", detail: monitor.loadingNetworks
+                ? "Loading saved networks…" : "Tried when offline or outside the US.") { networkMenu }
+            if !monitor.networksMessage.isEmpty {
+                Text(monitor.networksMessage)
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, 46).padding(.bottom, 9)
+            }
+        }
+    }
+
+    private func automation(rowInset: CGFloat = 10) -> some View {
+        group(title: "Automation") {
+            row("shield.lefthalf.filled", inset: rowInset, title: "Quit Claude on an unsafe exit",
+                detail: "Quit Desktop and Code if the exit is still offline or outside the US 10 seconds after retrying Wi-Fi.") {
+                Toggle("Quit Claude on an unsafe exit", isOn: $monitor.automatic)
+                    .labelsHidden().toggleStyle(.switch).controlSize(.small)
+            }
+            rowSeparator
+            row("bolt.shield", inset: rowInset, title: "Quit Claude on Clash failure",
+                detail: "Immediately quit active Claude sessions if Clash Verge stops or TUN is off.") {
+                Toggle("Quit Claude on Clash failure", isOn: $monitor.protectClash)
+                    .labelsHidden().toggleStyle(.switch).controlSize(.small)
+            }
+            rowSeparator
+            row("power", inset: rowInset, title: "Open at login") {
+                Toggle("Open at login", isOn: Binding(get: {
+                    monitor.login == .enabled || monitor.login == .requiresApproval
+                }, set: monitor.setLogin))
+                .labelsHidden().toggleStyle(.switch).controlSize(.small)
+            }
+            if monitor.login == .requiresApproval {
+                Button("Allow in System Settings") { SMAppService.openSystemSettingsLoginItems() }
+                    .buttonStyle(.link).font(.caption).padding(.leading, 46).padding(.bottom, 9)
+            }
+            if !monitor.loginMessage.isEmpty {
+                Text(monitor.loginMessage).font(.caption).foregroundStyle(.secondary)
+                    .padding(.leading, 46).padding(.bottom, 9)
+            }
         }
     }
 
@@ -124,7 +204,7 @@ struct Dashboard: View {
 
     private var rowSeparator: some View { Divider().padding(.leading, 39) }
 
-    private func row<Control: View>(_ symbol: String, title: String, detail: String = "",
+    private func row<Control: View>(_ symbol: String, inset: CGFloat, title: String, detail: String = "",
                                    @ViewBuilder control: () -> Control) -> some View {
         HStack(spacing: 10) {
             Image(systemName: symbol)
@@ -143,7 +223,7 @@ struct Dashboard: View {
             Spacer(minLength: 5)
             control()
         }
-        .padding(.vertical, 10)
+        .padding(.vertical, inset)
     }
 
     private var numericInterval: Int? {
@@ -298,11 +378,14 @@ struct Dashboard: View {
             .fixedSize()
             .accessibilityLabel("IP Check Sites")
 
-            Button {
-                NotificationCenter.default.post(name: .egressWatchShowUpdates, object: nil)
-            } label: {
-                Label("Check for Updates", systemImage: "arrow.down.circle")
+            Menu("More") {
+                Button {
+                    NotificationCenter.default.post(name: .egressWatchShowUpdates, object: nil)
+                } label: {
+                    Label("Check for Updates", systemImage: "arrow.down.circle")
+                }
             }
+            .menuStyle(.borderlessButton)
             .fixedSize()
 
             Spacer(minLength: 8)

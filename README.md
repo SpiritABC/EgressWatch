@@ -9,7 +9,7 @@
 ## 安装
 
 1. 下载 [最新版 Apple Silicon 安装包](https://github.com/SpiritABC/EgressWatch/releases/latest/download/EgressWatch-arm64.zip) 并解压。
-2. 把 `EgressWatch.app` 拖到「Applications」，双击打开。从菜单栏可以再次打开主窗口或退出监控。
+2. 把 `EgressWatch.app` 拖到「Applications」，双击打开。从菜单栏可以再次打开主窗口或退出监控。主面板会随内容调整高度。屏幕较矮时会收紧间距，空间仍不足时，可用 **Status**、**Network** 和 **Automation** 切换分区。
 3. 在桌面空白处点右键 →「Edit Widgets」，搜索 **EgressWatch**，选择小号或中号组件。
 4. 需要随系统登录启动时，在主窗口勾选「Open at login」。如果系统要求批准，可在主窗口点击「Open Login Items in System Settings」，然后在系统设置中允许。
 
@@ -39,7 +39,7 @@
 
 ## 版本更新
 
-点击主窗口底部的 **Check for Updates**，或在菜单栏选择 **Check for Updates…**。应用查询 GitHub 上的最新正式版，可以查看发布说明并下载 Apple Silicon 安装包。你也可以在更新窗口启用每日自动检查。下载完成后，退出旧版并将解压的应用替换到 **Applications**。公开版本的查询和下载均无需 GitHub 账号。
+在主窗口底部选择 **More → Check for Updates**，或在菜单栏选择 **Check for Updates…**。应用查询 GitHub 上的最新正式版，可以查看发布说明并下载 Apple Silicon 安装包。你也可以在更新窗口启用每日自动检查。下载完成后，退出旧版并将解压的应用替换到 **Applications**。公开版本的查询和下载均无需 GitHub 账号。
 
 ## 告警和 Claude 进程
 

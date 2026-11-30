@@ -15,7 +15,7 @@ import WidgetKit
     private let updates = UpdateCenter()
     private let desktopCard = DesktopCardController()
     private var item: NSStatusItem!
-    private var window: NSWindow?
+    private var window: DashboardWindow?
     private var updatesWindow: NSWindow?
     private var confirmation: NSAlert?
     private var handledLaunchURL = false
@@ -105,15 +105,11 @@ import WidgetKit
         UserDefaults.standard.set(true, forKey: "hasLaunched")
         if window == nil {
             let view = Dashboard(monitor: monitor) { [weak self] in self?.askStop() }
-            let window = NSWindow(contentViewController: NSHostingController(rootView: view))
-            window.title = "EgressWatch"
-            window.titlebarSeparatorStyle = .none
-            window.styleMask = [.titled, .closable, .miniaturizable]
-            window.isReleasedWhenClosed = false
-            window.center()
+            let window = DashboardWindow(rootView: view)
             window.delegate = self
             self.window = window
         }
+        if let screen = window?.screen ?? NSScreen.main { window?.fit(in: screen.visibleFrame) }
         monitor.refreshLogin()
         NSApp.activate(ignoringOtherApps: true)
         window?.deminiaturize(nil)
@@ -157,6 +153,11 @@ import WidgetKit
         guard confirmation != nil else { return }
         confirmation?.window.close()
         monitor.stopClaude()
+    }
+
+    func windowDidChangeScreen(_ notification: Notification) {
+        guard let dashboard = notification.object as? DashboardWindow, let screen = dashboard.screen else { return }
+        dashboard.fit(in: screen.visibleFrame)
     }
 
     func windowWillClose(_ notification: Notification) {

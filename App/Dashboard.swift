@@ -18,12 +18,10 @@ struct Dashboard: View {
     @FocusState private var intervalFieldFocused: Bool
 
     var body: some View {
-        ViewThatFits(in: .vertical) {
+        ScrollView(.vertical) {
             content.fixedSize(horizontal: false, vertical: true)
-            ScrollView { content }
         }
-        .frame(width: 528)
-        .frame(maxHeight: max(400, (NSScreen.main?.visibleFrame.height ?? 900) - 56))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(colorScheme == .dark ? Color(red: 0.105, green: 0.109, blue: 0.106)
                                         : Color(red: 0.955, green: 0.953, blue: 0.943))
         .onReceive(NotificationCenter.default.publisher(for: .egressWatchDashboardClosed, object: monitor)) { _ in

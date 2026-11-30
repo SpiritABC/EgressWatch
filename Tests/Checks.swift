@@ -228,6 +228,7 @@ import Foundation
     static func main() async throws {
         try await ClashChecks.run()
         try await clashMonitorChecks()
+        try await dashboardWindowChecks()
         incidentChecks()
         await pollingChecks()
         try await detailChecks()
@@ -275,7 +276,7 @@ import Foundation
         expect(ClaudeProcesses.nativeCLI("/usr/local/bin/claude", home: "/Users/test"), "native Claude CLI")
         expect(ClaudeProcesses.nativeCLI("/Users/test/.local/share/claude/versions/2.1.5", home: "/Users/test"), "versioned Claude CLI")
         expect(!ClaudeProcesses.nativeCLI("/Applications/Tools/claude-helper", home: "/Users/test"), "unrelated helper")
-        print("PASS · Clash/TUN, independent polling, immediate protection, IPPure details, widget refresh, polling, updates, saved Wi-Fi, probes, incident timing, cancellation, opt-out and CLI matching")
+        print("PASS · dashboard open/reopen and scrolling, Clash/TUN, independent polling, immediate protection, IPPure details, widget refresh, polling, updates, saved Wi-Fi, probes, incident timing, cancellation, opt-out and CLI matching")
         if CommandLine.arguments.contains("--live") {
             let reading = await EgressProbe().check(usingPrimary: true)
             print("Live HTTPS probe: \(reading.state.title) · \(reading.source) · \(reading.country)")

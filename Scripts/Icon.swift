@@ -22,25 +22,51 @@ for size in [16, 32, 128, 256, 512] {
         let transform = NSAffineTransform()
         transform.scale(by: CGFloat(pixels) / 128)
         transform.concat()
-        let tile = NSBezierPath(roundedRect: NSRect(x: 8, y: 8, width: 112, height: 112), xRadius: 25, yRadius: 25)
-        let top = NSColor(srgbRed: 0.05, green: 0.35, blue: 0.40, alpha: 1)
-        let bottom = NSColor(srgbRed: 0.03, green: 0.12, blue: 0.21, alpha: 1)
-        NSGradient(starting: bottom, ending: top)!.draw(in: tile, angle: 75)
-        let route = NSBezierPath()
-        route.move(to: NSPoint(x: 37, y: 39))
-        route.line(to: NSPoint(x: 57, y: 59))
-        route.line(to: NSPoint(x: 70, y: 59))
-        route.line(to: NSPoint(x: 91, y: 84))
-        route.move(to: NSPoint(x: 72, y: 84))
-        route.line(to: NSPoint(x: 92, y: 85))
-        route.line(to: NSPoint(x: 92, y: 65))
-        route.lineCapStyle = .round
-        route.lineJoinStyle = .round
-        route.lineWidth = 8
-        NSColor.white.setStroke()
-        route.stroke()
-        NSColor(srgbRed: 0.45, green: 0.92, blue: 0.76, alpha: 1).setFill()
-        NSBezierPath(ovalIn: NSRect(x: 27, y: 29, width: 20, height: 20)).fill()
+        let tile = NSBezierPath(roundedRect: NSRect(x: 12, y: 12, width: 104, height: 104),
+                                xRadius: 24, yRadius: 24)
+        NSGraphicsContext.saveGraphicsState()
+        let shadow = NSShadow()
+        shadow.shadowColor = NSColor.black.withAlphaComponent(0.17)
+        shadow.shadowBlurRadius = 3
+        shadow.shadowOffset = NSSize(width: 0, height: -2)
+        shadow.set()
+        NSColor.white.setFill()
+        tile.fill()
+        NSGraphicsContext.restoreGraphicsState()
+        let pearl = NSColor(srgbRed: 0.91, green: 0.93, blue: 0.93, alpha: 1)
+        NSGradient(starting: pearl, ending: .white)!.draw(in: tile, angle: 90)
+
+        // An open frame and an outbound arrow remain distinct at menu-icon size.
+        let ink = NSColor(srgbRed: 0.13, green: 0.17, blue: 0.18, alpha: 1)
+        let frame = NSBezierPath()
+        frame.move(to: NSPoint(x: 57, y: 87))
+        frame.line(to: NSPoint(x: 48, y: 87))
+        frame.curve(to: NSPoint(x: 38, y: 77), controlPoint1: NSPoint(x: 41, y: 87),
+                    controlPoint2: NSPoint(x: 38, y: 84))
+        frame.line(to: NSPoint(x: 38, y: 49))
+        frame.curve(to: NSPoint(x: 48, y: 39), controlPoint1: NSPoint(x: 38, y: 42),
+                    controlPoint2: NSPoint(x: 41, y: 39))
+        frame.line(to: NSPoint(x: 76, y: 39))
+        frame.curve(to: NSPoint(x: 86, y: 49), controlPoint1: NSPoint(x: 83, y: 39),
+                    controlPoint2: NSPoint(x: 86, y: 42))
+        frame.line(to: NSPoint(x: 86, y: 57))
+        frame.lineWidth = 6.5
+        frame.lineCapStyle = .round
+        ink.setStroke()
+        frame.stroke()
+
+        let arrow = NSBezierPath()
+        arrow.move(to: NSPoint(x: 59, y: 60))
+        arrow.line(to: NSPoint(x: 87, y: 88))
+        arrow.move(to: NSPoint(x: 72, y: 88))
+        arrow.line(to: NSPoint(x: 87, y: 88))
+        arrow.line(to: NSPoint(x: 87, y: 73))
+        arrow.lineWidth = 7
+        arrow.lineCapStyle = .round
+        arrow.lineJoinStyle = .round
+        arrow.stroke()
+        NSColor(srgbRed: 0.10, green: 0.57, blue: 0.39, alpha: 1).setFill()
+        NSBezierPath(ovalIn: NSRect(x: 52, y: 53, width: 13, height: 13)).fill()
         NSGraphicsContext.restoreGraphicsState()
         let png = image.representation(using: .png, properties: [:])!
         chunks.append(chunk(types[size]![scale - 1], png))

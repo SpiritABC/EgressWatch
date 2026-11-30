@@ -16,7 +16,7 @@ xcrun swiftc "${common[@]}" Core/*.swift App/*.swift -o "$app/Contents/MacOS/Egr
 # extension context before dispatching to the Swift @main widget.
 xcrun swiftc "${common[@]}" -application-extension -framework Foundation \
     -Xlinker -e -Xlinker _NSExtensionMain \
-    Core/Egress.swift Core/StatusDesign.swift Widget/*.swift -o "$widget/Contents/MacOS/EgressWatchWidget"
+    Core/Egress.swift Core/GlobeLand.swift Core/StatusDesign.swift Widget/*.swift -o "$widget/Contents/MacOS/EgressWatchWidget"
 codesign --force --options runtime --sign "$identity" --entitlements Bundle/Widget.entitlements "$widget"
 codesign --force --options runtime --sign "$identity" "$app"
 codesign --verify --deep --strict "$app"

@@ -22,6 +22,7 @@ import WidgetKit
     @Published private(set) var savedNetworks: [String] = []
     @Published private(set) var loadingNetworks = false
     @Published private(set) var networksMessage = ""
+    @Published private(set) var pollMinutes: Int
     @Published private(set) var login = SMAppService.mainApp.status
     @Published private(set) var loginMessage = ""
     var onIncident: (() -> Void)?
@@ -30,9 +31,32 @@ import WidgetKit
     private var network: NWPath.Status?
     private var revision = 0
     private var next: Double = 0
+    private var requests = PollRequests()
+    private let schedule: PollSchedule
     private var timer: Timer?
     private var asleep = false
     private var now: Double { ProcessInfo.processInfo.systemUptime }
+
+    init() {
+        let schedule = PollSchedule()
+        self.schedule = schedule
+        pollMinutes = schedule.minutes
+    }
+
+    func setPollMinutes(_ value: Int) {
+        schedule.minutes = value
+        guard pollMinutes != schedule.minutes else { return }
+        pollMinutes = schedule.minutes
+        if incident.phase == .idle || incident.phase == .handled {
+            scheduleRoutine()
+            tick()
+        }
+    }
+
+    private func scheduleRoutine() {
+        guard let sample = requests.lastRoutine else { next = 0; return }
+        next = now + schedule.routineDelay(after: sample, at: .now, networkAvailable: network != .unsatisfied)
+    }
 
     func start() {
         refreshNetworks()
@@ -55,7 +79,11 @@ import WidgetKit
     @objc private func waking() { asleep = false; invalidate() }
 
     private func invalidate() { revision += 1; next = 0; tick() }
-    func refresh() { next = 0; tick() }
+    func refresh() { refresh(reloadWidget: false) }
+    func refresh(reloadWidget: Bool) {
+        requests.enqueue(widget: reloadWidget)
+        tick()
+    }
     func refreshLogin() { login = SMAppService.mainApp.status }
 
     func refreshNetworks() {
@@ -82,30 +110,42 @@ import WidgetKit
     }
 
     private func tick() {
-        guard !asleep, let network else { return }
+        guard !asleep else { return }
         if case .grace(let deadline) = incident.phase {
             let seconds = max(0, Int(ceil(deadline - now)))
             if remaining != seconds { remaining = seconds }
         } else if remaining != nil { remaining = nil }
-        guard !busy, now >= next else { return }
+        guard !busy, let request = requests.take(scheduledDue: network != nil && now >= next) else { return }
         let version = revision
         let started = now
+        let routine = incident.phase == .idle || incident.phase == .handled
         busy = true
         Task {
             let result: Reading
-            if network == .unsatisfied {
+            if request == .scheduled && network == .unsatisfied {
                 result = Reading(state: .offline, source: "No network connection")
-            } else { result = await EgressProbe().check() }
+            } else {
+                let usePrimary = request == .scheduled && routine && schedule.reservePrimary(at: .now)
+                result = await EgressProbe().check(usingPrimary: usePrimary) { until in
+                    self.schedule.rateLimited(until: until, at: .now)
+                }
+            }
             busy = false
-            guard version == revision, !asleep else { tick(); return }
-            accept(result, started: started)
+            guard version == revision, !asleep else {
+                requests.retry(request)
+                tick()
+                return
+            }
+            requests.finish(request, routine: routine, at: result.date)
+            accept(result, started: started, reloadWidget: request == .widget)
+            tick()
         }
     }
 
-    private func accept(_ result: Reading, started: Double) {
+    private func accept(_ result: Reading, started: Double, reloadWidget: Bool) {
         let previous = reading.state
         reading = result
-        if previous != result.state { WidgetCenter.shared.reloadTimelines(ofKind: "EgressWatchStatus") }
+        if reloadWidget || previous != result.state { WidgetCenter.shared.reloadTimelines(ofKind: "EgressWatchStatus") }
         let wasActive = incident.phase != .idle
         let action = incident.observe(result.state, started: started, now: now, automatic: automatic)
         if wasActive && incident.phase == .idle {
@@ -117,8 +157,7 @@ import WidgetKit
             remaining = max(0, Int(ceil(deadline - now)))
             next = min(now + 3, deadline)
         case .reconnecting, .verifying: next = now + 3
-        case .handled: next = now + 10
-        case .idle: next = now + (result.state == .us ? 60 : 10)
+        case .handled, .idle: scheduleRoutine()
         }
         switch action {
         case .alertAndReconnect:

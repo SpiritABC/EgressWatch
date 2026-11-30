@@ -39,7 +39,70 @@ struct Reading: Equatable {
 }
 
 enum ProbeReply {
-    case http(Int, Data), unavailable
+    case http(Int, Data, retryAfter: String? = nil), unavailable
+}
+
+/// Manual reads run in addition to scheduled reads; only a scheduled routine
+/// sample advances the automatic clock. Keep each tap while a probe is in flight.
+struct PollRequests {
+    enum Kind { case scheduled, manual, widget }
+    private var pending: [Kind] = []
+    private(set) var lastRoutine: Date?
+
+    mutating func enqueue(widget: Bool) { pending.append(widget ? .widget : .manual) }
+    mutating func take(scheduledDue: Bool) -> Kind? {
+        if !pending.isEmpty { return pending.removeFirst() }
+        return scheduledDue ? .scheduled : nil
+    }
+    mutating func retry(_ kind: Kind) {
+        if kind != .scheduled { pending.insert(kind, at: 0) }
+    }
+    mutating func finish(_ kind: Kind, routine: Bool, at date: Date) {
+        if kind == .scheduled && routine { lastRoutine = date }
+    }
+}
+
+/// Only the menu-bar monitor can reserve an IPPure request. Store the attempt before
+/// starting I/O so path changes, failed requests and a relaunch all respect the interval.
+struct PollSchedule {
+    static let defaultMinutes = 60
+    static let supportedMinutes = 1...1440
+    let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard) { self.defaults = defaults }
+
+    var minutes: Int {
+        get { Self.clamped(defaults.object(forKey: "pollMinutes") as? Int ?? Self.defaultMinutes) }
+        nonmutating set { defaults.set(Self.clamped(newValue), forKey: "pollMinutes") }
+    }
+    private static func clamped(_ minutes: Int) -> Int {
+        min(supportedMinutes.upperBound, max(supportedMinutes.lowerBound, minutes))
+    }
+    private var interval: TimeInterval { TimeInterval(minutes * 60) }
+    private var primaryDue: Date {
+        let last = defaults.object(forKey: "lastIPPureAttempt") as? Date ?? .distantPast
+        let cooldown = defaults.object(forKey: "ippureRetryAfter") as? Date ?? .distantPast
+        return max(last.addingTimeInterval(interval), cooldown)
+    }
+
+    func reservePrimary(at now: Date) -> Bool {
+        guard now >= primaryDue else { return false }
+        defaults.set(now, forKey: "lastIPPureAttempt")
+        return true
+    }
+
+    func rateLimited(until: Date?, at now: Date) {
+        // A missing or expired Retry-After uses a one-hour cooldown, even if the
+        // user subsequently chooses a shorter interval.
+        let end = until.flatMap { $0 > now ? $0 : nil } ?? now.addingTimeInterval(3600)
+        defaults.set(end, forKey: "ippureRetryAfter")
+    }
+
+    func routineDelay(after sample: Date, at now: Date, networkAvailable: Bool) -> TimeInterval {
+        let regular = sample.addingTimeInterval(interval)
+        let due = networkAvailable ? min(primaryDue, regular) : regular
+        return max(0, due.timeIntervalSince(now))
+    }
 }
 
 struct EgressProbe {
@@ -69,19 +132,34 @@ struct EgressProbe {
             let (data, response) = try await session.data(for: request)
             guard let response = response as? HTTPURLResponse else { return .unavailable }
             guard response.url?.host == url.host else { return .http(302, Data()) }
-            return .http(response.statusCode, data)
+            return .http(response.statusCode, data, retryAfter: response.value(forHTTPHeaderField: "Retry-After"))
         } catch { return .unavailable }
     }
 
-    func check() async -> Reading {
-        let first = await fetch(Self.primary)
-        if case let .http(200, data) = first,
+    static func retryDate(_ header: String?, at now: Date) -> Date? {
+        guard let value = header?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { return nil }
+        if value.utf8.allSatisfy({ (48...57).contains($0) }), let seconds = Double(value), seconds.isFinite {
+            return min(now.addingTimeInterval(seconds), .distantFuture)
+        }
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.timeZone = TimeZone(secondsFromGMT: 0)
+        format.dateFormat = "EEE',' dd MMM yyyy HH':'mm':'ss zzz"
+        return format.date(from: value)
+    }
+
+    func check(usingPrimary: Bool, onRateLimit: (Date?) async -> Void = { _ in }) async -> Reading {
+        let first: ProbeReply = usingPrimary ? await fetch(Self.primary) : .unavailable
+        if case let .http(429, _, header) = first {
+            await onRateLimit(Self.retryDate(header, at: .now))
+        }
+        if case let .http(200, data, _) = first,
            let body = try? JSONDecoder().decode(IPInfo.self, from: data),
            let reading = Reading.located(ip: body.ip, country: body.countryCode, source: "IPPure") {
             return reading
         }
         let second = await fetch(Self.backup)
-        if case let .http(200, data) = second, let trace = String(data: data, encoding: .utf8) {
+        if case let .http(200, data, _) = second, let trace = String(data: data, encoding: .utf8) {
             var fields: [Substring: String] = [:]
             for line in trace.split(whereSeparator: \.isNewline) {
                 let pair = line.split(separator: "=", maxSplits: 1)
@@ -93,7 +171,7 @@ struct EgressProbe {
         }
         // An HTTP error, rate limit, or bad payload still proves an endpoint responded.
         if case .unavailable = first, case .unavailable = second, case .unavailable = await fetch(Self.control) {
-            return Reading(state: .offline, source: "All three HTTPS checks failed")
+            return Reading(state: .offline, source: usingPrimary ? "All three HTTPS checks failed" : "Cloudflare and Apple are unreachable")
         }
         return Reading(state: .unknown, source: "The IP checks returned no usable location")
     }

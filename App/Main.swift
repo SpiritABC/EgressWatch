@@ -3,7 +3,7 @@ import SwiftUI
 import Combine
 
 @main
-@MainActor final class AppDelegate: NSObject, NSApplicationDelegate {
+@MainActor final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     static func main() {
         let app = NSApplication.shared
         let delegate = AppDelegate()
@@ -17,6 +17,7 @@ import Combine
     private var window: NSWindow?
     private var updatesWindow: NSWindow?
     private var confirmation: NSAlert?
+    private var handledLaunchURL = false
     private var observation: AnyCancellable?
     private var updateObservation: AnyCancellable?
 
@@ -59,13 +60,18 @@ import Combine
         syncDesktopCard()
         updates.start()
         if !UserDefaults.standard.bool(forKey: "hasLaunched") {
-            UserDefaults.standard.set(true, forKey: "hasLaunched")
-            showWindow()
+            // Launch Services delivers widget URLs during startup. Give that event
+            // first choice of the initial window, including on a fresh install.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, !self.handledLaunchURL else { return }
+                self.showWindow()
+            }
         }
     }
     @objc func check() { monitor.refresh() }
     @objc private func syncDesktopCard() {
-        desktopCard.display(UserDefaults.standard.bool(forKey: "showDesktopCard"), monitor: monitor) { [weak self] in
+        desktopCard.display(UserDefaults.standard.bool(forKey: "showDesktopCard"), monitor: monitor,
+                            askStop: { [weak self] in self?.askStop() }) { [weak self] in
             self?.showWindow()
         }
     }
@@ -83,10 +89,12 @@ import Combine
         updates.check()
     }
     @objc func showWindow() {
+        UserDefaults.standard.set(true, forKey: "hasLaunched")
         if window == nil {
             let view = Dashboard(monitor: monitor) { [weak self] in self?.askStop() }
             let window = NSWindow(contentViewController: NSHostingController(rootView: view))
             window.title = "EgressWatch"
+            window.titlebarSeparatorStyle = .none
             window.styleMask = [.titled, .closable, .miniaturizable]
             window.isReleasedWhenClosed = false
             window.center()
@@ -98,26 +106,64 @@ import Combine
         window?.makeKeyAndOrderFront(nil)
     }
     @objc func askStop() {
-        showWindow()
-        guard let window, confirmation == nil, !monitor.stopping else { return }
+        guard !monitor.stopping else { return }
+        if let confirmation {
+            NSApp.activate(ignoringOtherApps: true)
+            confirmation.window.makeKeyAndOrderFront(nil)
+            return
+        }
+
         let alert = NSAlert()
         alert.messageText = "Quit Claude?"
         alert.informativeText = "This will quit Claude Desktop and your Claude Code sessions. Any tasks in progress may be interrupted."
-        alert.addButton(withTitle: "Cancel")
-        alert.addButton(withTitle: "Quit Claude").hasDestructiveAction = true
+        let cancel = alert.addButton(withTitle: "Cancel")
+        let quit = alert.addButton(withTitle: "Quit Claude")
+        quit.hasDestructiveAction = true
+        alert.layout()
+        // A standalone panel keeps the dashboard closed and monitoring active.
+        cancel.target = self
+        cancel.action = #selector(cancelStop)
+        cancel.keyEquivalent = "\u{1b}"
+        quit.target = self
+        quit.action = #selector(confirmStop)
+        quit.keyEquivalent = ""
+        let panel = alert.window
+        panel.defaultButtonCell = cancel.cell as? NSButtonCell
+        panel.delegate = self
+        panel.level = .floating
+        panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+        panel.center()
         confirmation = alert
-        alert.beginSheetModal(for: window) { [weak self] response in
-            self?.confirmation = nil
-            if response == .alertSecondButtonReturn { self?.monitor.stopClaude() }
+        NSApp.activate(ignoringOtherApps: true)
+        panel.makeKeyAndOrderFront(nil)
+    }
+    @objc private func cancelStop() { confirmation?.window.close() }
+
+    @objc private func confirmStop() {
+        guard confirmation != nil else { return }
+        confirmation?.window.close()
+        monitor.stopClaude()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        if let panel = notification.object as? NSWindow, panel === confirmation?.window {
+            confirmation = nil
         }
     }
+
     func application(_ application: NSApplication, open urls: [URL]) {
         guard let url = urls.first, url.scheme == "egresswatch" else { return }
-        if url.host == "close-claude" { askStop() }
-        else { showWindow(); check() }
+        handledLaunchURL = true
+        switch url.host {
+        case "close-claude": askStop()
+        case "refresh-widget": monitor.refresh(reloadWidget: true)
+        case "status": showWindow()
+        default: break
+        }
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        showWindow()
+        if let confirmation { confirmation.window.makeKeyAndOrderFront(nil) }
+        else { showWindow() }
         return true
     }
 }

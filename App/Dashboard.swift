@@ -5,108 +5,76 @@ struct Dashboard: View {
     @ObservedObject var monitor: Monitor
     let askStop: () -> Void
     @AppStorage("showDesktopCard") private var showDesktopCard = false
-
     @Environment(\.colorScheme) private var colorScheme
+    // The command-line SDK ships the State wrapper without the newer State macro plug-in.
+    private typealias IntervalDraft = State<String>
+    @IntervalDraft private var intervalText: String
+    @FocusState private var editingInterval: Bool
+
+    @MainActor init(monitor: Monitor, askStop: @escaping () -> Void) {
+        self.monitor = monitor
+        self.askStop = askStop
+        _intervalText = State(initialValue: String(monitor.pollMinutes))
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(spacing: 0) {
             statusCard
-            if !monitor.activity.isEmpty || monitor.remaining != nil { incident }
-            settings
-            HStack {
-                Toggle(isOn: $showDesktopCard) {
-                    Label("Desktop Card", systemImage: "macwindow")
-                }
-                .toggleStyle(.button)
-                .help("Show the live exit IP on your desktop")
-                Menu {
-                    Menu("IP Check Sites") {
-                        Link("Net.Coffee · Claude IP", destination: URL(string: "https://ip.net.coffee/claude/")!)
-                        Link("IPPure · IP Lookup", destination: URL(string: "https://ippure.com/en/")!)
-                        Link("BrowserLeaks · DNS", destination: URL(string: "https://browserleaks.com/dns")!)
+            VStack(alignment: .leading, spacing: 13) {
+                if !monitor.activity.isEmpty || monitor.remaining != nil { incident }
+                group(title: "Network") {
+                    row("timer", title: "Check interval", detail: intervalHint) {
+                        intervalEditor
                     }
-                    Button("Check for Updates…") {
-                        NotificationCenter.default.post(name: .egressWatchShowUpdates, object: nil)
+                    rowSeparator
+                    row("wifi", title: "Recovery Wi-Fi", detail: monitor.loadingNetworks
+                        ? "Loading saved networks…" : "Tried when offline or outside the US.") { networkMenu }
+                    if !monitor.networksMessage.isEmpty {
+                        Text(monitor.networksMessage)
+                            .font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.leading, 46).padding(.bottom, 9)
                     }
-                } label: {
-                    Image(systemName: "ellipsis.circle")
                 }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .accessibilityLabel("More Actions")
-                .help("More Actions")
-                Spacer()
-                Button(action: askStop) {
-                    Label("Quit Claude…", systemImage: "power")
+                group(title: "Automation") {
+                    row("shield.lefthalf.filled", title: "Auto-quit Claude",
+                        detail: "Quit Desktop and Code if the exit is still offline or outside the US 10 seconds after retrying Wi-Fi.") {
+                        Toggle("Auto-quit Claude", isOn: $monitor.automatic)
+                            .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                    }
+                    rowSeparator
+                    row("power", title: "Open at login") {
+                        Toggle("Open at login", isOn: Binding(get: {
+                            monitor.login == .enabled || monitor.login == .requiresApproval
+                        }, set: monitor.setLogin))
+                        .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                    }
+                    if monitor.login == .requiresApproval {
+                        Button("Allow in System Settings") { SMAppService.openSystemSettingsLoginItems() }
+                            .buttonStyle(.link).font(.caption).padding(.leading, 46).padding(.bottom, 9)
+                    }
+                    if !monitor.loginMessage.isEmpty {
+                        Text(monitor.loginMessage).font(.caption).foregroundStyle(.secondary)
+                            .padding(.leading, 46).padding(.bottom, 9)
+                    }
                 }
-                .disabled(monitor.stopping)
+                actions
             }
-            .controlSize(.regular)
-            .padding(.horizontal, 3)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 14)
         }
-        .padding(18)
-        .frame(width: 498)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .frame(width: 528)
+        .background(colorScheme == .dark ? Color(red: 0.105, green: 0.109, blue: 0.106)
+                                        : Color(red: 0.955, green: 0.953, blue: 0.943))
+        .onChange(of: monitor.pollMinutes) { _, minutes in intervalText = String(minutes) }
+        .onChange(of: editingInterval) { _, focused in
+            if !focused { applyInterval() }
+        }
     }
 
     private var statusCard: some View {
-        let reading = monitor.reading
-        let waiting = reading.source == "Waiting for first check"
-        return VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                HStack(spacing: 6) {
-                    Image(systemName: reading.state.symbol).foregroundStyle(reading.state.accent)
-                    Text(reading.state == .foreign ? "Non-US exit" : "Public exit")
-                        .font(.subheadline.weight(.semibold))
-                }
-                Spacer()
-                Button(action: monitor.refresh) {
-                    ZStack {
-                        Capsule().fill(.white.opacity(0.10))
-                        if monitor.busy {
-                            ProgressView().controlSize(.small).colorScheme(.dark)
-                        } else {
-                            Image(systemName: "arrow.clockwise").font(.system(size: 12, weight: .semibold))
-                        }
-                    }
-                    .frame(width: 32, height: 25)
-                    .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Check Now")
-                .help("Check Now")
-                .disabled(monitor.busy)
-            }
-            Text(waiting ? "Checking exit…" : reading.regionName)
-                .font(.system(size: 30, weight: .semibold, design: .rounded))
-                .lineLimit(2)
-                .padding(.top, 8)
-            if !reading.ip.isEmpty {
-                Text(reading.ip)
-                    .font(.system(size: 15, weight: .medium, design: .monospaced))
-                    .foregroundStyle(reading.state.accent)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 3)
-            }
-            HStack(alignment: .lastTextBaseline, spacing: 8) {
-                Text(reading.source).fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 4)
-                if !waiting {
-                    Text("Checked \(reading.date.formatted(date: .omitted, time: .standard))")
-                        .monospacedDigit().fixedSize()
-                }
-            }
-            .foregroundStyle(.white.opacity(0.79))
-            .font(.caption)
-            .padding(.top, 16)
-        }
-        .padding(.vertical, 14)
-        .padding(.horizontal, 18)
-        .foregroundStyle(.white)
-        .background { EgressBackdrop(state: reading.state) }
-        .clipShape(RoundedRectangle(cornerRadius: 14))
+        DashboardHero(reading: monitor.reading, busy: monitor.busy, refresh: monitor.refresh)
+            .background { LiveGlobe(checking: monitor.busy) }
     }
 
     private var incident: some View {
@@ -122,70 +90,79 @@ struct Dashboard: View {
             }
         }
         .font(.callout)
-        .padding(.horizontal, 6)
         .fixedSize(horizontal: false, vertical: true)
     }
 
-    private var settings: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 11) {
-                SettingIcon(symbol: "wifi")
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Recovery Wi-Fi").fontWeight(.semibold)
-                    Text(monitor.loadingNetworks ? "Loading saved networks…" : "Tried when offline or outside the US.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 4)
-                networkMenu
-            }
-            .padding(.vertical, 14)
+    private func group<Content: View>(title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.primary)
+                .accessibilityAddTraits(.isHeader)
+            VStack(alignment: .leading, spacing: 0, content: content)
+                .padding(.horizontal, 12)
+                .background { EgressSurface() }
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+                .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(Color.secondary.opacity(0.14)) }
+        }
+    }
 
-            if !monitor.networksMessage.isEmpty {
-                Text(monitor.networksMessage)
-                    .font(.caption).foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.leading, 41).padding(.bottom, 12)
-            }
-            Divider().padding(.leading, 41)
-            HStack(spacing: 11) {
-                SettingIcon(symbol: "shield.lefthalf.filled")
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Automatically quit Claude").fontWeight(.semibold)
-                    Text("Quit Desktop and Code if you’re still offline or outside the US 10 seconds after a Wi-Fi retry.")
-                        .font(.caption).foregroundStyle(.secondary)
+    private var rowSeparator: some View { Divider().padding(.leading, 39) }
+
+    private func row<Control: View>(_ symbol: String, title: String, detail: String = "",
+                                   @ViewBuilder control: () -> Control) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: symbol)
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(width: 29, height: 29)
+                .background(Color.secondary.opacity(0.075), in: RoundedRectangle(cornerRadius: 7))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.system(size: 13, weight: .semibold))
+                if !detail.isEmpty {
+                    Text(detail).font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                Spacer(minLength: 7)
-                Toggle("Automatically quit Claude", isOn: $monitor.automatic)
-                    .labelsHidden().toggleStyle(.switch).controlSize(.small)
             }
-            .padding(.vertical, 14)
-            Divider().padding(.leading, 41)
-            HStack(spacing: 11) {
-                SettingIcon(symbol: "power")
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Open at login").fontWeight(.semibold)
-                    if monitor.login == .requiresApproval {
-                        Button("Allow in System Settings") { SMAppService.openSystemSettingsLoginItems() }
-                            .buttonStyle(.link).font(.caption)
-                    }
-                    if !monitor.loginMessage.isEmpty {
-                        Text(monitor.loginMessage).font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-                Spacer()
-                Toggle("Open at login", isOn: Binding(get: {
-                    monitor.login == .enabled || monitor.login == .requiresApproval
-                }, set: monitor.setLogin))
-                .labelsHidden().toggleStyle(.switch).controlSize(.small)
-            }
-            .padding(.vertical, 13)
+            Spacer(minLength: 5)
+            control()
         }
-        .padding(.horizontal, 14)
-        .background(colorScheme == .dark ? Color.white.opacity(0.05) : Color.white.opacity(0.78))
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-        .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(.primary.opacity(0.09)) }
+        .padding(.vertical, 10)
+    }
+
+    private var numericInterval: Int? {
+        guard let value = Int(intervalText.trimmingCharacters(in: .whitespacesAndNewlines)),
+              (1...1440).contains(value) else { return nil }
+        return value
+    }
+
+    private var intervalHint: String {
+        numericInterval == nil ? "Enter a whole number from 1 to 1,440."
+                               : "Time between routine exit checks."
+    }
+
+    private func applyInterval() {
+        guard let value = numericInterval else { return }
+        if value != monitor.pollMinutes { monitor.setPollMinutes(value) }
+        intervalText = String(value)
+    }
+
+    private var intervalEditor: some View {
+        HStack(spacing: 5) {
+            TextField("Minutes", text: $intervalText)
+                .textFieldStyle(.roundedBorder)
+                .multilineTextAlignment(.trailing)
+                .font(.system(.body, design: .monospaced))
+                .frame(width: 66)
+                .focused($editingInterval)
+                .onSubmit { applyInterval() }
+                .accessibilityLabel("Check interval in minutes")
+                .help("Enter 1 to 1,440 minutes and press Return")
+            Text("min").font(.caption).foregroundStyle(.secondary)
+            Button("Apply", action: applyInterval)
+                .controlSize(.small)
+                .disabled(numericInterval == nil || numericInterval == monitor.pollMinutes)
+        }
     }
 
     private var networkMenu: some View {
@@ -204,21 +181,105 @@ struct Dashboard: View {
             Text(verbatim: monitor.ssid.isEmpty ? "Automatic" : monitor.ssid)
                 .lineLimit(1).truncationMode(.middle)
         }
-        .frame(width: 150)
+        .frame(width: 151)
         .accessibilityLabel("Recovery Wi-Fi")
         .accessibilityValue(monitor.ssid.isEmpty ? "Automatic" : monitor.ssid)
         .help(monitor.ssid.isEmpty ? "Let macOS choose a saved Wi-Fi network" : "Try \(monitor.ssid) first")
     }
+
+    private var actions: some View {
+        HStack(spacing: 8) {
+            Toggle(isOn: $showDesktopCard) { Label("Desktop Card", systemImage: "macwindow") }
+                .toggleStyle(.button)
+                .help("Show the live exit IP on your desktop")
+            Menu {
+                Menu("IP Check Sites") {
+                    Link("Net.Coffee · Claude IP", destination: URL(string: "https://ip.net.coffee/claude/")!)
+                    Link("IPPure · IP Lookup", destination: URL(string: "https://ippure.com/en/")!)
+                    Link("BrowserLeaks · DNS", destination: URL(string: "https://browserleaks.com/dns")!)
+                }
+                Button("Check for Updates…") {
+                    NotificationCenter.default.post(name: .egressWatchShowUpdates, object: nil)
+                }
+            } label: { Image(systemName: "ellipsis.circle") }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            .accessibilityLabel("More Actions").help("More Actions")
+            Spacer()
+            Button(action: askStop) {
+                Label("Quit Claude…", systemImage: "power")
+            }
+            .disabled(monitor.stopping)
+        }
+        .controlSize(.regular)
+    }
 }
 
-private struct SettingIcon: View {
-    let symbol: String
+
+struct DashboardHero: View {
+    let reading: Reading
+    let busy: Bool
+    let refresh: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
-        Image(systemName: symbol)
-            .font(.system(size: 15, weight: .medium))
-            .foregroundStyle(.secondary)
-            .frame(width: 30, height: 30)
-            .background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 8))
-            .accessibilityHidden(true)
+        let waiting = reading.source == "Waiting for first check"
+        VStack(alignment: .leading, spacing: 7) {
+            Label("Public IP", systemImage: "globe")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.82))
+            PublicIPAddress(reading: reading, size: .dashboard)
+                .textSelection(.enabled)
+            ExitLocation(reading: reading)
+            HStack(spacing: 6) {
+                Button(action: refresh) {
+                    HStack(spacing: 5) {
+                        if busy && !reduceMotion {
+                            ProgressView().controlSize(.mini).colorScheme(.dark)
+                        } else { Image(systemName: busy ? "hourglass" : "arrow.clockwise") }
+                        Text(busy ? "Checking…" : "Check now")
+                    }
+                    .font(.system(size: 11, weight: .semibold))
+                    .padding(.horizontal, 9).frame(height: 24)
+                    .background(.white.opacity(0.13), in: Capsule())
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).foregroundStyle(.white)
+                .accessibilityLabel("Check IP now").help("Check IP now")
+                Text(reading.source)
+                    .fixedSize(horizontal: false, vertical: true)
+                if !waiting {
+                    Text("·")
+                    Text(reading.date.formatted(date: .omitted, time: .standard)).monospacedDigit()
+                        .accessibilityLabel("Last checked \(reading.date.formatted(date: .omitted, time: .standard))")
+                }
+            }
+            .font(.caption).foregroundStyle(.white.opacity(0.80))
+            .padding(.top, 5)
+        }
+        .padding(.horizontal, 22).padding(.vertical, 15)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+struct LiveGlobe: View {
+    let checking: Bool
+    private typealias CheckStart = State<Date?>
+    @CheckStart private var checkStart: Date? = nil
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private static let epoch = Date()
+
+    var body: some View {
+        WindowVisibility { visible in
+            if visible && !reduceMotion {
+                TimelineView(.animation(minimumInterval: 1.0/8)) { context in
+                    GlobeArtwork(seconds: max(0, context.date.timeIntervalSince(Self.epoch)),
+                                 checkProgress: checkStart.map { context.date.timeIntervalSince($0)/1.6 })
+                }
+            } else { GlobeArtwork() }
+        }
+        .onChange(of: checking, initial: true) { _, active in
+            if active { checkStart = Date() }
+        }
+        .allowsHitTesting(false)
     }
 }

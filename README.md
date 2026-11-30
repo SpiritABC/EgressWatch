@@ -4,7 +4,7 @@
 
 ## 安装
 
-1. 从 [v0.1.0 发布页](https://github.com/SpiritABC/EgressWatch/releases/tag/v0.1.0) 下载 `EgressWatch-arm64.zip` 并解压。
+1. 下载 [EgressWatch 0.1.0 安装包](https://github.com/SpiritABC/EgressWatch/raw/refs/heads/main/Downloads/EgressWatch-arm64.zip) 并解压。
 2. 把 `EgressWatch.app` 拖到「应用程序」，双击打开。从菜单栏可以再次打开主窗口或退出监控。
 3. 在桌面空白处点右键 →「编辑小组件」，搜索 **EgressWatch**，选择小号或中号组件。
 4. 需要随系统登录启动时，在主窗口勾选「登录 Mac 时自动启动」。如果系统要求批准，可在「系统设置 → 通用 → 登录项」中允许。

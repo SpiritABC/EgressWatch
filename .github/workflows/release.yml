@@ -1,0 +1,58 @@
+name: Publish the packaged macOS release
+on:
+  push:
+    branches: [main]
+    paths: [Downloads/EgressWatch-arm64.zip]
+permissions:
+  contents: write
+concurrency:
+  group: publish-egresswatch-release
+  cancel-in-progress: false
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify release version and publish the packaged application
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          archive=Downloads/EgressWatch-arm64.zip
+          version=$(python3 - <<'PY'
+          import plistlib, re, zipfile
+          from pathlib import Path
+          archive = Path("Downloads/EgressWatch-arm64.zip")
+          with zipfile.ZipFile(archive) as package:
+              for source, entry in [
+                  ("Bundle/App.plist", "EgressWatch.app/Contents/Info.plist"),
+                  ("Bundle/Widget.plist", "EgressWatch.app/Contents/PlugIns/EgressWatchWidget.appex/Contents/Info.plist"),
+              ]:
+                  expected = plistlib.loads(Path(source).read_bytes())
+                  packaged = plistlib.loads(package.read(entry))
+                  assert packaged == expected
+                  if source == "Bundle/App.plist":
+                      version = expected["CFBundleShortVersionString"]
+                      build = expected["CFBundleVersion"]
+                      assert re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version)
+                  else:
+                      assert (expected["CFBundleShortVersionString"], expected["CFBundleVersion"]) == (version, build)
+          print(version)
+          PY
+          )
+          tag="v$version"
+          if gh release view "$tag" --json isDraft --jq '.isDraft' > "$RUNNER_TEMP/is-draft"; then
+            if [[ $(cat "$RUNNER_TEMP/is-draft") == false ]]; then
+              gh release download "$tag" --pattern EgressWatch-arm64.zip --dir "$RUNNER_TEMP"
+              cmp "$archive" "$RUNNER_TEMP/EgressWatch-arm64.zip"
+              exit 0
+            fi
+            [[ $(gh release view "$tag" --json targetCommitish --jq .targetCommitish) == "$GITHUB_SHA" ]]
+          else
+            git log -1 --format=%B > "$RUNNER_TEMP/notes"
+            gh release create "$tag" --target "$GITHUB_SHA" --draft --title "EgressWatch $version" --notes-file "$RUNNER_TEMP/notes"
+          fi
+          gh release upload "$tag" "$archive" --clobber
+          gh release edit "$tag" --draft=false --latest

@@ -3,6 +3,7 @@ import AppKit
 extension Checks {
     @MainActor static func dashboardWindowChecks() async throws {
         NSApplication.shared.setActivationPolicy(.prohibited)
+        recoveryNetworkPickerChecks()
         let suite = "EgressWatch.dashboardWindowTests." + UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }

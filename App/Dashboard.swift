@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import ServiceManagement
 
@@ -14,6 +15,7 @@ private struct DashboardHeight: PreferenceKey {
 
 struct Dashboard: View {
     @ObservedObject var monitor: Monitor
+    private static let networkControlWidth: CGFloat = 136
     let askStop: () -> Void
     @Environment(\.colorScheme) private var colorScheme
     // The command-line SDK ships the State wrapper without the newer State macro plug-in.
@@ -279,16 +281,20 @@ struct Dashboard: View {
             }
             .controlSize(.small)
         } else {
-            HStack(spacing: 10) {
-                Text("\(minutes) min").monospacedDigit()
+            HStack(spacing: 8) {
+                Text("\(minutes) min")
+                    .monospacedDigit()
+                    .padding(.leading, 6)
                     .accessibilityLabel("Every \(minutes) minutes")
+                Spacer(minLength: 0)
                 Button("Edit") {
                     intervalText = String(minutes)
                     editingInterval = target
                 }
-                    .controlSize(.small)
-                    .accessibilityLabel("Edit \(target.rawValue) check interval")
+                .controlSize(.small)
+                .accessibilityLabel("Edit \(target.rawValue) check interval")
             }
+            .frame(width: Self.networkControlWidth)
         }
     }
 
@@ -344,25 +350,9 @@ struct Dashboard: View {
     }
 
     private var networkMenu: some View {
-        Menu {
-            Picker("Recovery Wi-Fi", selection: $monitor.ssid) {
-                Text("Automatic").tag("")
-                ForEach(monitor.savedNetworks, id: \.self) { name in
-                    Text(verbatim: name).tag(name)
-                }
-            }
-            .pickerStyle(.inline)
-            Divider()
-            Button("Refresh Saved Networks", action: monitor.refreshNetworks)
-                .disabled(monitor.loadingNetworks)
-        } label: {
-            Text(verbatim: monitor.ssid.isEmpty ? "Automatic" : monitor.ssid)
-                .lineLimit(1).truncationMode(.middle)
-        }
-        .frame(width: 151)
-        .accessibilityLabel("Recovery Wi-Fi")
-        .accessibilityValue(monitor.ssid.isEmpty ? "Automatic" : monitor.ssid)
-        .help(monitor.ssid.isEmpty ? "Let macOS choose a saved Wi-Fi network" : "Try \(monitor.ssid) first")
+        RecoveryNetworkPicker(selection: $monitor.ssid, networks: monitor.savedNetworks,
+                              loading: monitor.loadingNetworks, refresh: monitor.refreshNetworks)
+            .frame(width: Self.networkControlWidth, height: 22)
     }
 
     private var actions: some View {
@@ -400,6 +390,72 @@ struct Dashboard: View {
     }
 }
 
+
+struct RecoveryNetworkPicker: NSViewRepresentable {
+    @Binding var selection: String
+    var networks: [String]
+    var loading: Bool
+    var refresh: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeNSView(context: Context) -> NSPopUpButton {
+        let button = NSPopUpButton(frame: .zero, pullsDown: false)
+        button.setAccessibilityLabel("Recovery Wi-Fi")
+        button.alignment = .left
+        button.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        button.cell?.lineBreakMode = .byTruncatingMiddle
+        context.coordinator.button = button
+        return button
+    }
+
+    func updateNSView(_ button: NSPopUpButton, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.picker = self
+        var names = networks
+        if !selection.isEmpty && !names.contains(selection) { names.append(selection) }
+        if coordinator.names != names {
+            let menu = NSMenu()
+            menu.autoenablesItems = false
+            for name in [""] + names {
+                let item = menu.addItem(withTitle: name.isEmpty ? "Automatic" : name,
+                                        action: #selector(Coordinator.choose(_:)), keyEquivalent: "")
+                item.target = coordinator
+                item.representedObject = name
+            }
+            menu.addItem(.separator())
+            let refresh = menu.addItem(withTitle: "Refresh Saved Networks",
+                                       action: #selector(Coordinator.refreshNetworks), keyEquivalent: "")
+            refresh.target = coordinator
+            button.menu = menu
+            coordinator.names = names
+        }
+        button.lastItem?.isEnabled = !loading
+        button.selectItem(at: button.indexOfItem(withRepresentedObject: selection))
+        button.toolTip = selection.isEmpty ? "Let macOS choose a saved Wi-Fi network" : "Try \(selection) first"
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSPopUpButton, context: Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions(by: nsView.intrinsicContentSize)
+    }
+
+    @MainActor final class Coordinator: NSObject {
+        var picker: RecoveryNetworkPicker
+        var names: [String]?
+        weak var button: NSPopUpButton?
+        init(_ picker: RecoveryNetworkPicker) { self.picker = picker }
+
+        @objc func choose(_ item: NSMenuItem) {
+            guard let name = item.representedObject as? String else { return }
+            picker.selection = name
+        }
+
+        @objc func refreshNetworks() {
+            if let button { button.selectItem(at: button.indexOfItem(withRepresentedObject: picker.selection)) }
+            picker.refresh()
+        }
+    }
+}
 
 struct DashboardHero: View {
     let reading: Reading

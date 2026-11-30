@@ -6,8 +6,8 @@
 <key>CFBundleName</key><string>EgressWatchWidget</string>
 <key>CFBundleDisplayName</key><string>EgressWatch</string>
 <key>CFBundlePackageType</key><string>XPC!</string>
-<key>CFBundleVersion</key><string>11</string>
-<key>CFBundleShortVersionString</key><string>0.5.3</string>
+<key>CFBundleVersion</key><string>12</string>
+<key>CFBundleShortVersionString</key><string>0.5.4</string>
 <key>CFBundleDevelopmentRegion</key><string>en</string>
 <key>CFBundleSupportedPlatforms</key><array><string>MacOSX</string></array>
 <key>LSMinimumSystemVersion</key><string>14.0</string>

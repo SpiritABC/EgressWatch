@@ -45,6 +45,29 @@ import Foundation
 
     static func main() async {
         incidentChecks()
+        expect(ReleaseVersion("v1.10.0")! > ReleaseVersion("1.9.9")!, "compare release numbers numerically")
+        expect(ReleaseVersion("0.2") == ReleaseVersion("v0.2.0"), "version aliases compare equally")
+        for invalid in ["1..3", "v1.2.0-beta", "1.2.0/asset", "0.2.x"] {
+            expect(ReleaseVersion(invalid) == nil, "reject invalid release tag")
+        }
+        let release = PublicRelease(tag_name: "v0.3.0", draft: false, prerelease: false,
+                                    assets: [.init(name: "EgressWatch-arm64.zip", state: "uploaded")]).release
+        expect(release?.download?.absoluteString == "https://github.com/SpiritABC/EgressWatch/releases/download/v0.3.0/EgressWatch-arm64.zip", "official arm64 release URL")
+        let missing = PublicRelease(tag_name: "v0.3.0", draft: false, prerelease: false, assets: []).release
+        expect(missing?.download == nil && missing?.page.lastPathComponent == "v0.3.0", "missing asset falls back to release page")
+        expect(PublicRelease(tag_name: "v0.3.0", draft: false, prerelease: true, assets: []).release == nil, "stable releases only")
+        let preferred = "Preferred networks on en0:\n\t Studio \n\tCafé\n\t Studio \n"
+        let listed = WiFi.savedNetworks(from: .init(ok: true, output: preferred)) {
+            fatalError("Complete networksetup list should not request CoreWLAN profiles")
+        }
+        expect(listed.names == [" Studio ", "Café"] && listed.message.isEmpty, "exact SSIDs, order and duplicates")
+        let hidden = "Preferred networks on en0:\n\tLibrary\n\t<redacted>\n"
+        let recovered = WiFi.savedNetworks(from: .init(ok: true, output: hidden)) { ["Library", "<private>", "Café"] }
+        expect(recovered.names == ["Library", "Café"], "privacy placeholders and CoreWLAN fallback")
+        let unavailable = WiFi.savedNetworks(from: .init(ok: false, output: "unavailable")) { [] }
+        expect(unavailable.names.isEmpty && !unavailable.message.isEmpty, "unavailable saved Wi-Fi")
+        let empty = WiFi.savedNetworks(from: .init(ok: true, output: "en0 has no preferred networks.")) { [] }
+        expect(empty.names.isEmpty && empty.message == "No saved Wi-Fi networks found.", "empty saved Wi-Fi")
         func sample(_ first: ProbeReply, _ second: ProbeReply = .unavailable, _ control: ProbeReply = .unavailable) async -> Reading {
             await EgressProbe { url in
                 if url == EgressProbe.primary { return first }
@@ -65,7 +88,7 @@ import Foundation
         expect(ClaudeProcesses.nativeCLI("/usr/local/bin/claude", home: "/Users/test"), "native Claude CLI")
         expect(ClaudeProcesses.nativeCLI("/Users/test/.local/share/claude/versions/2.1.5", home: "/Users/test"), "versioned Claude CLI")
         expect(!ClaudeProcesses.nativeCLI("/Applications/Tools/claude-helper", home: "/Users/test"), "unrelated helper")
-        print("PASS · probes, incident timing, cancellation, opt-out and CLI matching")
+        print("PASS · updates, saved Wi-Fi, probes, incident timing, cancellation, opt-out and CLI matching")
         if CommandLine.arguments.contains("--live") {
             let reading = await EgressProbe().check()
             print("Live HTTPS probe: \(reading.state.title) · \(reading.source) · \(reading.country)")

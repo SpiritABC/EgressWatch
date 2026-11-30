@@ -12,7 +12,11 @@ cp Bundle/Widget.plist "$widget/Contents/Info.plist"
 xcrun swift -module-cache-path "$build_dir/cache" Scripts/Icon.swift "$app/Contents/Resources/EgressWatch.icns"
 common=(-parse-as-library -O -swift-version 5 -target arm64-apple-macos14.0 -sdk "$sdk" -module-cache-path "$build_dir/cache")
 xcrun swiftc "${common[@]}" Core/*.swift App/*.swift -o "$app/Contents/MacOS/EgressWatch"
-xcrun swiftc "${common[@]}" -application-extension Core/Egress.swift Widget/*.swift -o "$widget/Contents/MacOS/EgressWatchWidget"
+# WidgetKit starts this process as an XPC extension. Foundation sets up its
+# extension context before dispatching to the Swift @main widget.
+xcrun swiftc "${common[@]}" -application-extension -framework Foundation \
+    -Xlinker -e -Xlinker _NSExtensionMain \
+    Core/Egress.swift Core/StatusDesign.swift Widget/*.swift -o "$widget/Contents/MacOS/EgressWatchWidget"
 codesign --force --options runtime --sign "$identity" --entitlements Bundle/Widget.entitlements "$widget"
 codesign --force --options runtime --sign "$identity" "$app"
 codesign --verify --deep --strict "$app"

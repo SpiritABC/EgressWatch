@@ -11,10 +11,14 @@ import Combine
         withExtendedLifetime(delegate) { app.run() }
     }
     let monitor = Monitor()
+    private let updates = UpdateCenter()
+    private let desktopCard = DesktopCardController()
     private var item: NSStatusItem!
     private var window: NSWindow?
+    private var updatesWindow: NSWindow?
     private var confirmation: NSAlert?
     private var observation: AnyCancellable?
+    private var updateObservation: AnyCancellable?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -34,8 +38,17 @@ import Combine
             entry.target = self
         }
         actions.addItem(.separator())
+        let updateItem = actions.addItem(withTitle: "Check for Updates…", action: #selector(showUpdates), keyEquivalent: "")
+        updateItem.target = self
+        updateObservation = updates.$availableVersion.sink { version in
+            updateItem.title = version.map { "Download EgressWatch \($0)…" } ?? "Check for Updates…"
+        }
         actions.addItem(withTitle: "Quit EgressWatch", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
         item.menu = actions
+        NotificationCenter.default.addObserver(self, selector: #selector(syncDesktopCard),
+                                               name: UserDefaults.didChangeNotification, object: UserDefaults.standard)
+        NotificationCenter.default.addObserver(self, selector: #selector(showUpdates),
+                                               name: .egressWatchShowUpdates, object: nil)
         observation = monitor.$reading.sink { [weak self] reading in
             self?.item.button?.image = NSImage(systemSymbolName: reading.state.symbol, accessibilityDescription: reading.state.title)
             self?.item.button?.title = " " + (reading.country.isEmpty ? reading.state.title : reading.country)
@@ -43,12 +56,32 @@ import Combine
         }
         monitor.onIncident = { [weak self] in self?.showWindow() }
         monitor.start()
+        syncDesktopCard()
+        updates.start()
         if !UserDefaults.standard.bool(forKey: "hasLaunched") {
             UserDefaults.standard.set(true, forKey: "hasLaunched")
             showWindow()
         }
     }
     @objc func check() { monitor.refresh() }
+    @objc private func syncDesktopCard() {
+        desktopCard.display(UserDefaults.standard.bool(forKey: "showDesktopCard"), monitor: monitor) { [weak self] in
+            self?.showWindow()
+        }
+    }
+    @objc private func showUpdates() {
+        if updatesWindow == nil {
+            let window = NSWindow(contentViewController: NSHostingController(rootView: UpdatesView(center: updates)))
+            window.title = "Software Updates"
+            window.styleMask = [.titled, .closable]
+            window.isReleasedWhenClosed = false
+            window.center()
+            updatesWindow = window
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        updatesWindow?.makeKeyAndOrderFront(nil)
+        updates.check()
+    }
     @objc func showWindow() {
         if window == nil {
             let view = Dashboard(monitor: monitor) { [weak self] in self?.askStop() }

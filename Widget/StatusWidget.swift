@@ -26,36 +26,37 @@ struct StatusProvider: TimelineProvider {
 }
 
 struct StatusView: View {
-    @Environment(\.widgetFamily) var family
+    @Environment(\.widgetFamily) private var family
+    @Environment(\.showsWidgetContainerBackground) private var showsBackground
+    @Environment(\.widgetRenderingMode) private var renderingMode
     let entry: StatusEntry
+
     var body: some View {
-        let value = entry.reading
-        let state = entry.expired ? ExitState.unknown : value.state
-        VStack(alignment: .leading, spacing: 5) {
-            HStack {
-                Label("Exit IP", systemImage: "network").font(.caption.bold())
-                Spacer()
-                Image(systemName: state.symbol)
-                    .foregroundStyle(state == .us ? Color.green : state.unsafe ? .orange : .secondary)
-            }
-            Spacer(minLength: 3)
-            Text(entry.expired ? "Awaiting update" : state.title).font(.title3.bold())
-            if !value.ip.isEmpty {
-                Text(value.ip).font(.system(.caption, design: .monospaced))
-                    .lineLimit(2).minimumScaleFactor(0.75).privacySensitive()
-            }
-            HStack {
-                Text("Checked \(value.date.formatted(date: .omitted, time: .shortened))")
-                    .font(.caption2).foregroundStyle(.secondary)
-                if family == .systemMedium {
+        let compact = family == .systemSmall
+        let fullColor = showsBackground && renderingMode == .fullColor
+        let state = entry.expired ? ExitState.unknown : entry.reading.state
+        VStack(alignment: .leading, spacing: 3) {
+            EgressSummary(reading: entry.reading, expired: entry.expired, compact: compact, fullColor: fullColor)
+            Spacer(minLength: 2)
+            HStack(alignment: .lastTextBaseline) {
+                Label(entry.reading.date.formatted(date: .omitted, time: .shortened), systemImage: "clock")
+                    .font(.system(size: compact ? 9 : 11, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(fullColor ? Color.white.opacity(0.8) : .secondary)
+                    .accessibilityLabel("Last checked \(entry.reading.date.formatted(date: .omitted, time: .shortened))")
+                if !compact {
                     Spacer()
                     Link(destination: URL(string: "egresswatch://close-claude")!) {
-                        Label("Quit Claude…", systemImage: "power").font(.caption.bold())
+                        Label("Quit Claude…", systemImage: "power")
+                            .font(.system(size: 11, weight: .medium))
+                            .padding(.horizontal, 9).padding(.vertical, 4)
+                            .background(.primary.opacity(0.08), in: Capsule())
                     }
+                    .foregroundStyle(fullColor ? Color.white : .primary)
                 }
             }
         }
-        .containerBackground(.fill.tertiary, for: .widget)
+        .containerBackground(for: .widget) { EgressBackdrop(state: state) }
         .widgetURL(URL(string: "egresswatch://status"))
     }
 }

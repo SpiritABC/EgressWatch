@@ -19,6 +19,9 @@ import WidgetKit
     @Published var ssid = UserDefaults.standard.string(forKey: "ssid") ?? "" {
         didSet { UserDefaults.standard.set(ssid, forKey: "ssid") }
     }
+    @Published private(set) var savedNetworks: [String] = []
+    @Published private(set) var loadingNetworks = false
+    @Published private(set) var networksMessage = ""
     @Published private(set) var login = SMAppService.mainApp.status
     @Published private(set) var loginMessage = ""
     var onIncident: (() -> Void)?
@@ -32,6 +35,7 @@ import WidgetKit
     private var now: Double { ProcessInfo.processInfo.systemUptime }
 
     func start() {
+        refreshNetworks()
         path.pathUpdateHandler = { [weak self] route in
             Task { @MainActor in
                 guard let self else { return }
@@ -53,6 +57,20 @@ import WidgetKit
     private func invalidate() { revision += 1; next = 0; tick() }
     func refresh() { next = 0; tick() }
     func refreshLogin() { login = SMAppService.mainApp.status }
+
+    func refreshNetworks() {
+        guard !loadingNetworks else { return }
+        loadingNetworks = true
+        Task {
+            let result = await Task.detached(priority: .utility) { WiFi.savedNetworks() }.value
+            var names = result.names
+            // Keep an existing choice available across Wi-Fi power changes and upgrades.
+            if !ssid.isEmpty && !names.contains(ssid) { names.append(ssid) }
+            savedNetworks = names.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+            networksMessage = result.message
+            loadingNetworks = false
+        }
+    }
 
     func setLogin(_ enabled: Bool) {
         do {

@@ -172,13 +172,12 @@ struct CardReadout: View {
 struct CardActionLabel: View {
     let quit: Bool
     var compact = false
-    var busy = false
     var fullColor = true
 
     var body: some View {
         HStack(spacing: 4) {
-            Image(systemName: quit ? "power" : busy ? "hourglass" : "arrow.clockwise")
-            if !compact { Text(quit ? "Quit Claude" : busy ? "Checking…" : "Check now") }
+            Image(systemName: quit ? "power" : "arrow.clockwise")
+            if !compact { Text(quit ? "Quit Claude" : "Check now") }
         }
         .font(.system(size: 10.5, weight: .semibold))
         .lineLimit(1)

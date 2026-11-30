@@ -8,7 +8,6 @@ extension Notification.Name {
 struct Dashboard: View {
     @ObservedObject var monitor: Monitor
     let askStop: () -> Void
-    @AppStorage("showDesktopCard") private var showDesktopCard = false
     @Environment(\.colorScheme) private var colorScheme
     // The command-line SDK ships the State wrapper without the newer State macro plug-in.
     private typealias EditorState<Value> = State<Value>
@@ -287,28 +286,33 @@ struct Dashboard: View {
     }
 
     private var actions: some View {
-        HStack(spacing: 8) {
-            Toggle(isOn: $showDesktopCard) { Label("Desktop Card", systemImage: "macwindow") }
-                .toggleStyle(.button)
-                .help("Show the live exit IP on your desktop")
+        HStack(spacing: 10) {
             Menu {
-                Menu("IP Check Sites") {
-                    Link("Net.Coffee · Claude IP", destination: URL(string: "https://ip.net.coffee/claude/")!)
-                    Link("IPPure · IP Lookup", destination: URL(string: "https://ippure.com/en/")!)
-                    Link("BrowserLeaks · DNS", destination: URL(string: "https://browserleaks.com/dns")!)
-                }
-                Button("Check for Updates…") {
-                    NotificationCenter.default.post(name: .egressWatchShowUpdates, object: nil)
-                }
-            } label: { Image(systemName: "ellipsis.circle") }
-            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-            .accessibilityLabel("More Actions").help("More Actions")
-            Spacer()
+                Link("Net.Coffee · Claude IP", destination: URL(string: "https://ip.net.coffee/claude/")!)
+                Link("IPPure · IP Lookup", destination: URL(string: "https://ippure.com/en/")!)
+                Link("BrowserLeaks · DNS", destination: URL(string: "https://browserleaks.com/dns")!)
+            } label: {
+                Label("IP Check Sites", systemImage: "globe")
+            }
+            .menuStyle(.button)
+            .fixedSize()
+            .accessibilityLabel("IP Check Sites")
+
+            Button {
+                NotificationCenter.default.post(name: .egressWatchShowUpdates, object: nil)
+            } label: {
+                Label("Check for Updates", systemImage: "arrow.down.circle")
+            }
+            .fixedSize()
+
+            Spacer(minLength: 8)
+
             Button(action: askStop) {
                 Label("Quit Claude…", systemImage: "power")
             }
             .disabled(monitor.stopping)
         }
+        .labelStyle(.titleAndIcon)
         .controlSize(.regular)
     }
 }

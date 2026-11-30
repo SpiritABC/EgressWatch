@@ -13,7 +13,6 @@ import WidgetKit
     }
     let monitor = Monitor()
     private let updates = UpdateCenter()
-    private let desktopCard = DesktopCardController()
     private var item: NSStatusItem!
     private var window: DashboardWindow?
     private var updatesWindow: NSWindow?
@@ -48,8 +47,6 @@ import WidgetKit
         }
         actions.addItem(withTitle: "Quit EgressWatch", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
         item.menu = actions
-        NotificationCenter.default.addObserver(self, selector: #selector(syncDesktopCard),
-                                               name: UserDefaults.didChangeNotification, object: UserDefaults.standard)
         NotificationCenter.default.addObserver(self, selector: #selector(showUpdates),
                                                name: .egressWatchShowUpdates, object: nil)
         observation = monitor.$reading.sink { [weak self] reading in
@@ -70,7 +67,6 @@ import WidgetKit
             WidgetCenter.shared.reloadTimelines(ofKind: "EgressWatchStatus")
         }
         monitor.start()
-        syncDesktopCard()
         updates.start()
         if !UserDefaults.standard.bool(forKey: "hasLaunched") {
             // Launch Services delivers widget URLs during startup. Give that event
@@ -82,12 +78,6 @@ import WidgetKit
         }
     }
     @objc func check() { monitor.refresh() }
-    @objc private func syncDesktopCard() {
-        desktopCard.display(UserDefaults.standard.bool(forKey: "showDesktopCard"), monitor: monitor,
-                            askStop: { [weak self] in self?.askStop() }) { [weak self] in
-            self?.showWindow()
-        }
-    }
     @objc private func showUpdates() {
         if updatesWindow == nil {
             let window = NSWindow(contentViewController: NSHostingController(rootView: UpdatesView(center: updates)))

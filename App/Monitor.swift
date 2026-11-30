@@ -5,7 +5,7 @@ import ServiceManagement
 import WidgetKit
 
 @MainActor final class Monitor: ObservableObject {
-    @Published private(set) var reading = Reading(state: .unknown, source: "等待首次检测")
+    @Published private(set) var reading = Reading(state: .unknown, source: "Waiting for first check")
     @Published private(set) var busy = false
     @Published private(set) var activity = ""
     @Published private(set) var remaining: Int?
@@ -76,7 +76,7 @@ import WidgetKit
         Task {
             let result: Reading
             if network == .unsatisfied {
-                result = Reading(state: .offline, source: "macOS 网络路径不可用")
+                result = Reading(state: .offline, source: "No network connection")
             } else { result = await EgressProbe().check() }
             busy = false
             guard version == revision, !asleep else { tick(); return }
@@ -92,7 +92,7 @@ import WidgetKit
         let action = incident.observe(result.state, started: started, now: now, automatic: automatic)
         if wasActive && incident.phase == .idle {
             remaining = nil
-            activity = result.state == .us ? "已恢复美国出口。" : "暂时无法确认出口，已取消本次自动关闭。"
+            activity = result.state == .us ? "US exit restored." : "Exit location is unknown. Automatic quit canceled for this incident."
         }
         switch incident.phase {
         case .grace(let deadline):
@@ -104,7 +104,7 @@ import WidgetKit
         }
         switch action {
         case .alertAndReconnect:
-            activity = "正在尝试连接 Wi-Fi…"
+            activity = "Reconnecting to Wi-Fi…"
             onIncident?()
             let token = incident.generation
             let name = ssid

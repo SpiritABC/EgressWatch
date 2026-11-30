@@ -7,10 +7,10 @@ enum ExitState: Equatable {
     var unsafe: Bool { self == .foreign || self == .offline }
     var title: String {
         switch self {
-        case .us: return "美国出口"
-        case .foreign: return "非美国出口"
-        case .offline: return "无法联网"
-        case .unknown: return "出口待确认"
+        case .us: return "US exit"
+        case .foreign: return "Non-US exit"
+        case .offline: return "Offline"
+        case .unknown: return "Location unknown"
         }
     }
     var symbol: String {
@@ -93,9 +93,9 @@ struct EgressProbe {
         }
         // An HTTP error, rate limit, or bad payload still proves an endpoint responded.
         if case .unavailable = first, case .unavailable = second, case .unavailable = await fetch(Self.control) {
-            return Reading(state: .offline, source: "三个 HTTPS 站点均不可达")
+            return Reading(state: .offline, source: "All three HTTPS checks failed")
         }
-        return Reading(state: .unknown, source: "检测站点未返回有效位置")
+        return Reading(state: .unknown, source: "The IP checks returned no usable location")
     }
 
     private struct IPInfo: Decodable {

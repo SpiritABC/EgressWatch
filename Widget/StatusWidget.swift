@@ -33,24 +33,24 @@ struct StatusView: View {
         let state = entry.expired ? ExitState.unknown : value.state
         VStack(alignment: .leading, spacing: 5) {
             HStack {
-                Label("网络出口", systemImage: "network").font(.caption.bold())
+                Label("Exit IP", systemImage: "network").font(.caption.bold())
                 Spacer()
                 Image(systemName: state.symbol)
                     .foregroundStyle(state == .us ? Color.green : state.unsafe ? .orange : .secondary)
             }
             Spacer(minLength: 3)
-            Text(entry.expired ? "等待刷新" : state.title).font(.title3.bold())
+            Text(entry.expired ? "Awaiting update" : state.title).font(.title3.bold())
             if !value.ip.isEmpty {
                 Text(value.ip).font(.system(.caption, design: .monospaced))
                     .lineLimit(2).minimumScaleFactor(0.75).privacySensitive()
             }
             HStack {
-                Text("检测 \(value.date.formatted(date: .omitted, time: .shortened))")
+                Text("Checked \(value.date.formatted(date: .omitted, time: .shortened))")
                     .font(.caption2).foregroundStyle(.secondary)
                 if family == .systemMedium {
                     Spacer()
                     Link(destination: URL(string: "egresswatch://close-claude")!) {
-                        Label("关闭 Claude…", systemImage: "power").font(.caption.bold())
+                        Label("Quit Claude…", systemImage: "power").font(.caption.bold())
                     }
                 }
             }
@@ -63,8 +63,8 @@ struct StatusView: View {
 @main struct StatusWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: "EgressWatchStatus", provider: StatusProvider()) { entry in StatusView(entry: entry) }
-            .configurationDisplayName("EgressWatch 网络出口")
-            .description("查看最近一次出口 IP 和地区检测。")
+            .configurationDisplayName("EgressWatch Exit IP")
+            .description("See your last public IP and location check.")
             .supportedFamilies([.systemSmall, .systemMedium])
     }
 }

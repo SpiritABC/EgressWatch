@@ -71,7 +71,7 @@ enum ClaudeProcesses {
         let apps = NSRunningApplication.runningApplications(withBundleIdentifier: desktopID)
         let cli = cliTargets()
         let total = apps.count + cli.count
-        guard total > 0 else { return "未发现正在运行的 Claude Desktop 或 Claude Code。" }
+        guard total > 0 else { return "No running Claude Desktop or Claude Code sessions found." }
         for app in apps { _ = app.terminate() }
         for target in cli where identity(target.pid) == target { _ = kill(target.pid, SIGTERM) }
         try? await Task.sleep(for: .seconds(2))
@@ -79,6 +79,9 @@ enum ClaudeProcesses {
         for target in cli where identity(target.pid) == target { _ = kill(target.pid, SIGKILL) }
         try? await Task.sleep(for: .milliseconds(400))
         let remaining = apps.filter { !$0.isTerminated }.count + cli.filter { identity($0.pid) == $0 }.count
-        return remaining == 0 ? "已关闭 \(total) 个 Claude 进程。" : "已请求关闭 \(total) 个进程，仍有 \(remaining) 个在运行。"
+        if remaining == 0 {
+            return total == 1 ? "Stopped one Claude process." : "Stopped \(total) Claude processes."
+        }
+        return remaining == 1 ? "One Claude process is still running." : "\(remaining) Claude processes are still running."
     }
 }

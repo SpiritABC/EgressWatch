@@ -18,8 +18,8 @@ import Combine
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
-        let edit = NSMenu(title: "编辑")
-        for (title, action, key) in [("剪切", "cut:", "x"), ("拷贝", "copy:", "c"), ("粘贴", "paste:", "v"), ("全选", "selectAll:", "a")] {
+        let edit = NSMenu(title: "Edit")
+        for (title, action, key) in [("Cut", "cut:", "x"), ("Copy", "copy:", "c"), ("Paste", "paste:", "v"), ("Select All", "selectAll:", "a")] {
             edit.addItem(withTitle: title, action: Selector(action), keyEquivalent: key)
         }
         let menu = NSMenu()
@@ -29,12 +29,12 @@ import Combine
         NSApp.mainMenu = menu
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         let actions = NSMenu()
-        for (title, action) in [("打开 EgressWatch", #selector(showWindow)), ("立即检测", #selector(check)), ("关闭 Claude…", #selector(askStop))] {
+        for (title, action) in [("Open EgressWatch", #selector(showWindow)), ("Check Now", #selector(check)), ("Quit Claude…", #selector(askStop))] {
             let entry = actions.addItem(withTitle: title, action: action, keyEquivalent: "")
             entry.target = self
         }
         actions.addItem(.separator())
-        actions.addItem(withTitle: "退出 EgressWatch", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
+        actions.addItem(withTitle: "Quit EgressWatch", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
         item.menu = actions
         observation = monitor.$reading.sink { [weak self] reading in
             self?.item.button?.image = NSImage(systemSymbolName: reading.state.symbol, accessibilityDescription: reading.state.title)
@@ -68,10 +68,10 @@ import Combine
         showWindow()
         guard let window, confirmation == nil, !monitor.stopping else { return }
         let alert = NSAlert()
-        alert.messageText = "关闭正在运行的 Claude？"
-        alert.informativeText = "将退出 Claude Desktop 和当前用户的 Claude Code 会话，进行中的任务可能被中断。"
-        alert.addButton(withTitle: "取消")
-        alert.addButton(withTitle: "关闭 Claude").hasDestructiveAction = true
+        alert.messageText = "Quit Claude?"
+        alert.informativeText = "This will quit Claude Desktop and your Claude Code sessions. Any tasks in progress may be interrupted."
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Quit Claude").hasDestructiveAction = true
         confirmation = alert
         alert.beginSheetModal(for: window) { [weak self] response in
             self?.confirmation = nil

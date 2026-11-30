@@ -20,7 +20,7 @@ enum WiFi {
         }
         if task.isRunning {
             task.terminate()
-            return Result(ok: false, message: "Wi-Fi 操作超时")
+            return Result(ok: false, message: "Wi-Fi request timed out.")
         }
         let data = output.fileHandleForReading.readDataToEndOfFile()
         let message = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -28,9 +28,9 @@ enum WiFi {
     }
 
     static func reconnect(preferred: String) -> String {
-        guard let device = CWWiFiClient.shared().interface()?.interfaceName else { return "未找到 Wi-Fi 接口。" }
+        guard let device = CWWiFiClient.shared().interface()?.interfaceName else { return "No Wi-Fi interface found." }
         let power = run(["-setairportpower", device, "on"])
-        guard power.ok, power.message.isEmpty else { return "无法启用 Wi-Fi。\(power.message)" }
+        guard power.ok, power.message.isEmpty else { return "Could not turn on Wi-Fi. \(power.message)" }
         var network = preferred.trimmingCharacters(in: .whitespacesAndNewlines)
         if network.isEmpty {
             let known = run(["-listpreferredwirelessnetworks", device])
@@ -38,10 +38,10 @@ enum WiFi {
             network = names.first.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
         }
         guard !network.isEmpty, network != "<redacted>" else {
-            return "已启用 Wi-Fi 并交由系统自动加入。可在设置中指定已保存的网络。"
+            return "Wi-Fi is on. macOS will try to join a saved network."
         }
         let join = run(["-setairportnetwork", device, network])
-        if join.ok && join.message.isEmpty { return "已请求加入「\(network)」，正在复查出口。" }
-        return "加入「\(network)」未成功。\(join.message.prefix(160))"
+        if join.ok && join.message.isEmpty { return "Asked macOS to join “\(network)”. Checking the exit IP again." }
+        return "Could not join “\(network)”. \(join.message.prefix(160))"
     }
 }

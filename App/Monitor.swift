@@ -6,7 +6,24 @@ import WidgetKit
 
 @MainActor final class Monitor: ObservableObject {
     @Published private(set) var reading = Reading(state: .unknown, source: "Waiting for first check")
-    @Published private(set) var busy = false
+    @Published private var checkingIP = false
+    @Published private var checkingClash = false
+    var busy: Bool { checkingIP || checkingClash }
+    var clash: ClashStatus? { reading.clash }
+    @Published private(set) var clashPollMinutes: Int
+    @Published private(set) var clashActivity = ""
+    @Published var protectClash: Bool {
+        didSet {
+            guard protectClash != oldValue else { return }
+            schedule.defaults.set(protectClash, forKey: "protectClash")
+            if protectClash {
+                clashSchedule.requestCheck()
+                tick()
+            } else {
+                clashActivity = ""
+            }
+        }
+    }
     @Published private(set) var activity = ""
     @Published private(set) var remaining: Int?
     @Published private(set) var stopping = false
@@ -34,14 +51,27 @@ import WidgetKit
     private var revision = 0
     private var next: Double = 0
     private var requests = PollRequests()
+    private let probeClash: () async -> ClashStatus
+    private let quitClaudeImmediately: @MainActor () -> String?
+    private var clashSchedule: ClashSchedule
+    private var sleepGeneration = 0
+    private var hasIPSample = false
     private let schedule: PollSchedule
     private let detailsCache = IPPureDetailsCache()
     private var timer: Timer?
     private var asleep = false
     private var now: Double { ProcessInfo.processInfo.systemUptime }
 
-    init() {
-        let schedule = PollSchedule()
+    init(defaults: UserDefaults = .standard,
+         probeClash: @escaping () async -> ClashStatus = ClashProbe.check,
+         quitClaudeImmediately: @escaping @MainActor () -> String? = ClaudeProcesses.forceStopActive) {
+        self.probeClash = probeClash
+        self.quitClaudeImmediately = quitClaudeImmediately
+        let schedule = PollSchedule(defaults: defaults)
+        let local = ClashSchedule(minutes: defaults.object(forKey: "clashPollMinutes") as? Int ?? ClashSchedule.defaultMinutes)
+        clashSchedule = local
+        clashPollMinutes = local.minutes
+        protectClash = defaults.object(forKey: "protectClash") as? Bool ?? true
         self.schedule = schedule
         pollMinutes = schedule.minutes
     }
@@ -54,6 +84,18 @@ import WidgetKit
             scheduleRoutine()
             tick()
         }
+    }
+
+    func setClashPollMinutes(_ value: Int) {
+        clashSchedule.setMinutes(value)
+        guard clashPollMinutes != clashSchedule.minutes else { return }
+        clashPollMinutes = clashSchedule.minutes
+        schedule.defaults.set(clashPollMinutes, forKey: "clashPollMinutes")
+        if let clash {
+            reading.clashValidUntil = clashSchedule.validUntil(clash.checkedAt)
+            publish()
+        }
+        tick()
     }
 
     private func scheduleRoutine() {
@@ -77,13 +119,22 @@ import WidgetKit
         let center = NSWorkspace.shared.notificationCenter
         center.addObserver(self, selector: #selector(sleeping), name: NSWorkspace.willSleepNotification, object: nil)
         center.addObserver(self, selector: #selector(waking), name: NSWorkspace.didWakeNotification, object: nil)
+        tick()
     }
-    @objc private func sleeping() { asleep = true; revision += 1; incident.reset(); remaining = nil }
+    @objc private func sleeping() {
+        asleep = true
+        revision += 1
+        sleepGeneration += 1
+        clashSchedule.resetAfterSleep()
+        incident.reset()
+        remaining = nil
+    }
     @objc private func waking() { asleep = false; invalidate() }
 
     private func invalidate() { revision += 1; next = 0; tick() }
     func refresh() { refresh(reloadWidget: false) }
     func refresh(reloadWidget: Bool) {
+        clashSchedule.requestCheck()
         requests.enqueue(widget: reloadWidget)
         tick()
     }
@@ -112,17 +163,46 @@ import WidgetKit
         refreshLogin()
     }
 
+    private func pollClashIfNeeded() {
+        guard !checkingClash, clashSchedule.take(at: now) else { return }
+        checkingClash = true
+        let generation = sleepGeneration
+        Task {
+            let result = await probeClash()
+            checkingClash = false
+            guard !asleep, generation == sleepGeneration else { tick(); return }
+            if protectClash && result.requiresClaudeQuit {
+                if let message = quitClaudeImmediately() { clashActivity = message }
+            } else {
+                clashActivity = ""
+            }
+            var updated = reading
+            updated.clash = result
+            updated.clashValidUntil = clashSchedule.validUntil(result.checkedAt)
+            reading = updated
+            publish()
+            tick()
+        }
+    }
+
+    private func publish() {
+        guard hasIPSample else { return }
+        onReadingUpdated?(reading)
+        WidgetCenter.shared.reloadTimelines(ofKind: "EgressWatchStatus")
+    }
+
     private func tick() {
         guard !asleep else { return }
+        pollClashIfNeeded()
         if case .grace(let deadline) = incident.phase {
             let seconds = max(0, Int(ceil(deadline - now)))
             if remaining != seconds { remaining = seconds }
         } else if remaining != nil { remaining = nil }
-        guard !busy, network != nil, let request = requests.take(scheduledDue: now >= next) else { return }
+        guard !checkingIP, network != nil, let request = requests.take(scheduledDue: now >= next) else { return }
         let version = revision
         let started = now
         let routine = incident.phase == .idle || incident.phase == .handled
-        busy = true
+        checkingIP = true
         Task {
             let result: Reading
             if request == .scheduled && network == .unsatisfied {
@@ -133,7 +213,7 @@ import WidgetKit
                     self.schedule.rateLimited(until: until, at: .now)
                 }
             }
-            busy = false
+            checkingIP = false
             guard version == revision, !asleep else {
                 requests.retry(request)
                 tick()
@@ -146,9 +226,12 @@ import WidgetKit
     }
 
     private func accept(_ result: Reading, started: Double) {
-        reading = detailsCache.applying(to: result, at: .now)
-        onReadingUpdated?(reading)
-        WidgetCenter.shared.reloadTimelines(ofKind: "EgressWatchStatus")
+        var updated = detailsCache.applying(to: result, at: .now)
+        updated.clash = reading.clash
+        updated.clashValidUntil = reading.clashValidUntil
+        reading = updated
+        hasIPSample = true
+        publish()
         let wasActive = incident.phase != .idle
         let action = incident.observe(result.state, started: started, now: now, automatic: automatic)
         if wasActive && incident.phase == .idle {

@@ -7,6 +7,15 @@ actor WidgetReadings {
         let reading: Reading
         let nextCheck: Date
         let expires: Date
+
+        func reading(at date: Date) -> Reading {
+            var value = reading
+            if (value.clashValidUntil ?? .distantPast) <= date {
+                value.clash = nil
+                value.clashValidUntil = nil
+            }
+            return value
+        }
     }
 
     typealias Fetch = (Bool, (Date?) async -> Void) async -> Reading
@@ -40,33 +49,39 @@ actor WidgetReadings {
         let anchor = nextRegularDate(at: now, interval: interval)
         let shared = feed?.reading
         if let shared, isFresh(shared, at: now, for: interval + grace) {
-            return update(for: shared, next: anchor, interval: interval, grace: grace, shared: true)
+            return update(for: shared, host: shared, next: anchor, interval: interval, grace: grace, shared: true)
         }
         let previousLocal = schedule.defaults.data(forKey: "standaloneWidgetReading").flatMap {
             try? JSONDecoder().decode(Reading.self, from: $0)
         }
         if let local = previousLocal, isFresh(local, at: now, for: interval) {
-            return update(for: local, next: anchor, interval: interval, grace: grace, shared: false)
+            return update(for: local, host: shared, next: anchor, interval: interval, grace: grace, shared: false)
         }
         let newestHost = shared.flatMap { $0.date > (previousLocal?.date ?? .distantPast) ? $0 : nil }
         let local = await standalone(at: now, previousHost: newestHost)
         // A manual host check may have completed while the standalone query was in flight.
-        if let latest = loadFeed()?.reading, latest.date != shared?.date,
+        let latest = loadFeed()?.reading
+        if let latest, latest.date != shared?.date,
            isFresh(latest, at: max(now, latest.date), for: interval + grace) {
-            return update(for: latest, next: anchor, interval: interval, grace: grace, shared: true)
+            return update(for: latest, host: latest, next: anchor, interval: interval, grace: grace, shared: true)
         }
-        return update(for: local, next: anchor, interval: interval, grace: grace, shared: false)
+        return update(for: local, host: latest, next: anchor, interval: interval, grace: grace, shared: false)
     }
 
     private func isFresh(_ reading: Reading, at now: Date, for duration: TimeInterval) -> Bool {
         (0..<duration).contains(now.timeIntervalSince(reading.date))
     }
 
-    private func update(for reading: Reading, next: Date, interval: TimeInterval,
+    private func update(for reading: Reading, host: Reading?, next: Date, interval: TimeInterval,
                         grace: TimeInterval, shared: Bool) -> Update {
         let due = reading.date.addingTimeInterval(interval)
         let expires = due.addingTimeInterval(grace)
-        return Update(reading: reading, nextCheck: min(next, shared ? expires : due), expires: expires)
+        // Only the unsandboxed monitor observes Clash. An independent IP sample can
+        // still carry a fresh host observation, even when their poll times differ.
+        var value = reading
+        value.clash = host?.clash
+        value.clashValidUntil = host?.clashValidUntil
+        return Update(reading: value, nextCheck: min(next, shared ? expires : due), expires: expires)
     }
 
     private func nextRegularDate(at now: Date, interval: TimeInterval) -> Date {

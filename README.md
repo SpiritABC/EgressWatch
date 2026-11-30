@@ -1,6 +1,6 @@
 # EgressWatch
 
-适用于 Apple Silicon Mac 的英文菜单栏工具，最低系统为 macOS 14 Sonoma。它显示本机 HTTPS 检测请求的公网出口 IP 和国家，在非美国出口或无法联网时弹出窗口并尝试 Wi-Fi 重连。主窗口、桌面卡片和原生小组件都突出显示公网 IP，并提供手动刷新。状态区的点阵地球由公开陆地数据生成。主窗口和桌面卡片可见时，地球缓慢转动，检测时有光带扫过球面。开启系统的 **Reduce motion** 会显示静态背景。光迹沿预设的示意路线移动。[Natural Earth 陆地数据](https://www.naturalearthdata.com/downloads/110m-physical-vectors/110m-land/)
+适用于 Apple Silicon Mac 的英文菜单栏工具，最低系统为 macOS 14 Sonoma。它显示本机 HTTPS 检测请求的公网出口 IP 和国家，在非美国出口或无法联网时弹出窗口并尝试 Wi-Fi 重连。主窗口、桌面卡片和原生小组件都显示公网 IP、Clash Verge 和 TUN 状态。状态区的点阵地球由公开陆地数据生成。主窗口和桌面卡片可见时，信号沿背景中的示意线路移动。开启系统的 **Reduce motion** 会显示静态背景。[Natural Earth 陆地数据](https://www.naturalearthdata.com/downloads/110m-physical-vectors/110m-land/)
 
 ![EgressWatch 主窗口，使用示例 IP 和 Wi-Fi 名称](Docs/dashboard.png)
 
@@ -17,9 +17,15 @@
 
 ## 检测间隔与手动刷新
 
-- **Network → Check interval** 默认只显示已保存的分钟数。点 **Edit** 后可输入 1 到 1,440 之间的整数。点 **Apply** 或按 Return 保存，**Cancel**、Esc 或关闭主窗口会放弃草稿。移开光标不会保存。默认值为 **60 分钟**。
-- 点主窗口或桌面卡片的 **Check now**、菜单栏的 **Check Now**，即可立即查询当前出口。小号原生小组件可点刷新图标或卡片本身，中号可点 **Check now**。手动刷新立即优先查询 IPPure，保留下次定时检查时间。小组件会读取主应用刚完成的结果，避免向 IPPure 重复发起同一次查询。WidgetKit 决定原生小组件重新绘制的时间，左下角显示精确到秒的采样时间。原生小组件保留点阵地球背景，收到新结果时播放数字过渡。[Apple 的小组件动效说明](https://developer.apple.com/documentation/widgetkit/animating-data-updates-in-widgets-and-live-activities)
+- 公网 IP 与 Clash Verge 各有独立的检查间隔，默认只显示已保存的分钟数。点 **Edit** 后可输入 1 到 1,440 之间的整数。点 **Apply** 或按 Return 保存，**Cancel**、Esc 或关闭主窗口会放弃草稿。移开光标不会保存。公网 IP 默认 **60 分钟**，Clash Verge 默认 **1 分钟**。
+- 点主窗口或桌面卡片的 **Check now**、菜单栏的 **Check Now**，即可同时检查当前出口和 Clash Verge 的运行及 TUN 状态。小号原生小组件可点刷新图标或卡片本身，中号可点 **Check now**。手动刷新优先查询 IPPure，两项定时检查各自保留下次到期时间。小组件会读取主应用刚完成的结果，避免向 IPPure 重复发起同一次查询。WidgetKit 决定原生小组件重新绘制的时间，左下角显示精确到秒的采样时间。原生小组件保留点阵地球背景，收到新结果时播放数字过渡。[Apple 的小组件动效说明](https://developer.apple.com/documentation/widgetkit/animating-data-updates-in-widgets-and-live-activities)
 - 网络路径变化、Mac 唤醒及异常恢复会触发复查。保护流程有独立的复查与倒计时，调整日常检查间隔后仍能及时处理已发现的异常。
+
+## Clash Verge 与 TUN 保护
+
+应用检查 Clash Verge 的进程、可读取的 TUN 开关以及本机 Mihomo 控制接口返回的实时 TUN 状态。Clash 检查在本机完成，可以单独调节频率。主窗口、桌面卡片及原生小组件均显示结果，小组件使用主应用发布的状态。休眠期间主应用暂停检查，唤醒后会重新检测。
+
+默认启用 Clash 保护。**检测到 Clash Verge 未运行或确认 TUN 已关闭**时，立即检查当前用户正在运行的 Claude Desktop 与 Claude Code，对匹配的进程发送 SIGKILL。此流程独立于公网 IP 的 Wi-Fi 重连和 10 秒倒计时，正在处理的 Claude 任务会同时中止。每次异常检测都重新核对活跃进程。控制接口无法访问、超时或返回不完整，且没有明确的关闭标记时，应用显示未确认状态并保留 Claude。可在主窗口 **Automation → Quit Claude on Clash failure** 单独关闭这项保护，继续查看状态。[Clash Verge Rev 的 TUN 开关实现](https://github.com/clash-verge-rev/clash-verge-rev/blob/v2.5.10/src/components/home/proxy-tun-card.tsx#L145-L175) · [Mihomo 控制接口](https://wiki.metacubex.one/en/api/#configs)
 
 ## IPPure 出口详情
 
@@ -38,7 +44,7 @@
 ## 告警和 Claude 进程
 
 - 每次出现非美国出口或断网时，主窗口自动弹出。应用尝试启用 Wi-Fi，加入你指定的已保存 SSID，或使用系统首选网络。密码由 macOS 管理。加入 Wi-Fi 后会重新检查公网出口。
-- **Auto-quit Claude 默认关闭。** 开启后，Wi-Fi 尝试结束且复查仍异常，才开始 10 秒倒计时。期满再发起一次新的检测，确认仍异常才关闭。网络请求耗时会使实际执行晚于 10 秒。恢复美国出口、出口变为待确认或关掉开关都会取消本次倒计时。
+- **公网 IP 异常时自动退出 Claude 默认关闭。** 开启后，Wi-Fi 尝试结束且复查仍异常，才开始 10 秒倒计时。期满再发起一次新的检测，确认仍异常才关闭。网络请求耗时会使实际执行晚于 10 秒。恢复美国出口、出口变为待确认或关掉开关都会取消本次倒计时。
 - 点中号原生小组件或桌面卡片的 **Quit Claude** 按钮，或点小号组件的电源图标，会单独弹出确认框。点击 **Cancel** 即可返回桌面，只有点击 **Quit Claude** 才会执行本次手动退出。支持 Claude Desktop、可执行文件名为 `claude` 的 CLI、默认版本目录安装的 Claude Code，以及常见的 npm 全局安装。先请求退出，2 秒后强制结束此次选中且仍在运行的进程。
 - 实时告警和重连由菜单栏应用执行。小组件优先使用主应用共享的出口快照。如果主应用已退出、快照缺失或过期，小组件可按配置的间隔独立检测。实际刷新时刻由 WidgetKit 调度。关闭主应用窗口后仍会监控，从菜单栏选择「Quit EgressWatch」会停止监控。
 

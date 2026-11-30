@@ -28,12 +28,12 @@ struct DesktopCardView: View {
                     .accessibilityLabel("Quit Claude")
                 Button(action: monitor.refresh) { CardActionLabel(quit: false, busy: monitor.busy) }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Check IP now").help("Check IP now")
+                    .accessibilityLabel("Check IP and Clash now").help("Check public IP, Clash Verge and TUN now")
             }
         }
         .padding(13)
         .frame(width: 332, height: 166, alignment: .leading)
-        .background { LiveGlobe(checking: monitor.busy) }
+        .background { LiveGlobe(checking: monitor.busy, interrupted: reading.routeInterrupted) }
         .clipShape(RoundedRectangle(cornerRadius: 16))
         .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(.secondary.opacity(0.18)) }
     }

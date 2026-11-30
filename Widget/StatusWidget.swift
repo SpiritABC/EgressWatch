@@ -11,18 +11,27 @@ struct StatusProvider: TimelineProvider {
     func placeholder(in context: Context) -> StatusEntry {
         let now = Date()
         let details = IPPureDetails(city: "Portland", riskScore: 0, isResidential: true, isBroadcast: false, checkedAt: now)
-        return StatusEntry(date: now, reading: Reading(state: .us, ip: "192.0.2.10", country: "US", source: "IPPure", date: now, details: details))
+        return StatusEntry(date: now, reading: Reading(state: .us, ip: "192.0.2.10", country: "US", source: "IPPure", date: now, details: details,
+            clash: ClashStatus(state: .healthy, checkedAt: now)))
     }
     func getSnapshot(in context: Context, completion: @escaping (StatusEntry) -> Void) {
         if context.isPreview { completion(placeholder(in: context)); return }
-        Task { completion(StatusEntry(date: .now, reading: await WidgetReadings.shared.update().reading)) }
+        Task {
+            let update = await WidgetReadings.shared.update()
+            let now = Date()
+            completion(StatusEntry(date: now, reading: update.reading(at: now)))
+        }
     }
     func getTimeline(in context: Context, completion: @escaping (Timeline<StatusEntry>) -> Void) {
         Task {
             let update = await WidgetReadings.shared.update()
-            let current = StatusEntry(date: .now, reading: update.reading)
-            let expired = StatusEntry(date: update.expires, reading: update.reading, expired: true)
-            completion(Timeline(entries: [current, expired], policy: .after(update.nextCheck)))
+            let now = Date()
+            var dates: Set<Date> = [now, max(now, update.expires)]
+            if let end = update.reading.clashValidUntil, end > now { dates.insert(end) }
+            let entries = dates.sorted().map { date in
+                StatusEntry(date: date, reading: update.reading(at: date), expired: date >= update.expires)
+            }
+            completion(Timeline(entries: entries, policy: .after(update.nextCheck)))
         }
     }
 }
@@ -37,7 +46,8 @@ struct StatusView: View {
         StatusWidgetContent(entry: entry, compact: family == .systemSmall,
                             fullColor: showsBackground && renderingMode == .fullColor)
             .containerBackground(for: .widget) {
-                GlobeArtwork(monochrome: renderingMode != .fullColor)
+                GlobeArtwork(monochrome: renderingMode != .fullColor, interrupted: entry.reading.routeInterrupted,
+                             sampleDate: entry.reading.date)
             }
             .widgetURL(URL(string: family == .systemSmall ? "egresswatch://refresh-widget" : "egresswatch://status"))
     }
@@ -66,12 +76,15 @@ struct StatusWidgetContent: View {
                 Link(destination: URL(string: "egresswatch://close-claude")!) {
                     CardActionLabel(quit: true, compact: compact, fullColor: fullColor)
                 }
+                .buttonStyle(.plain)
                 .accessibilityLabel("Quit Claude")
                 .help("Quit Claude")
                 Link(destination: URL(string: "egresswatch://refresh-widget")!) {
                     CardActionLabel(quit: false, compact: compact, fullColor: fullColor)
                 }
-                .accessibilityLabel("Check IP now")
+                .buttonStyle(.plain)
+                .accessibilityLabel("Check IP and Clash now")
+                .help("Check public IP, Clash Verge and TUN now")
             }
         }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.35), value: entry.reading.date)
@@ -82,7 +95,7 @@ struct StatusWidgetContent: View {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: "EgressWatchStatus", provider: StatusProvider()) { entry in StatusView(entry: entry) }
             .configurationDisplayName("EgressWatch Exit IP")
-            .description("See your last public IP and location check.")
+            .description("See your public IP, Clash Verge and TUN status.")
             .supportedFamilies([.systemSmall, .systemMedium])
     }
 }

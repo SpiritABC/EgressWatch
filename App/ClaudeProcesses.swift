@@ -67,6 +67,26 @@ enum ClaudeProcesses {
         }
     }
 
+    /// Clash failure skips the IP recovery grace period. Revalidate ownership,
+    /// executable and process start time immediately before sending each signal.
+    @MainActor static func forceStopActive() -> String? {
+        let desktop = NSRunningApplication.runningApplications(withBundleIdentifier: desktopID)
+            .compactMap { identity($0.processIdentifier) }
+        let targets = desktop + cliTargets()
+        guard !targets.isEmpty else { return nil }
+        let failed = forceStop(targets)
+        if failed > 0 { return "Could not stop all active Claude processes." }
+        return "Sent an immediate quit to active Claude processes."
+    }
+
+    static func forceStop(_ targets: [Identity]) -> Int {
+        var failures = 0
+        for target in targets where identity(target.pid) == target {
+            if kill(target.pid, SIGKILL) != 0 && errno != ESRCH { failures += 1 }
+        }
+        return failures
+    }
+
     @MainActor static func stop() async -> String {
         let apps = NSRunningApplication.runningApplications(withBundleIdentifier: desktopID)
         let cli = cliTargets()

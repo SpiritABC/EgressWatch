@@ -53,9 +53,11 @@ import WidgetKit
         NotificationCenter.default.addObserver(self, selector: #selector(showUpdates),
                                                name: .egressWatchShowUpdates, object: nil)
         observation = monitor.$reading.sink { [weak self] reading in
-            self?.item.button?.image = NSImage(systemSymbolName: reading.state.symbol, accessibilityDescription: reading.state.title)
+            let clashText = reading.clash?.state.spokenStatus ?? "Clash Verge not checked yet"
+            let symbol = reading.clash?.requiresClaudeQuit == true ? "exclamationmark.triangle.fill" : reading.state.symbol
+            self?.item.button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: reading.state.title + ", " + clashText)
             self?.item.button?.title = " " + (reading.country.isEmpty ? reading.state.title : reading.country)
-            self?.item.button?.toolTip = reading.state.title + " " + reading.ip
+            self?.item.button?.toolTip = reading.state.title + " " + reading.ip + "\n" + clashText
         }
         monitor.onIncident = { [weak self] in self?.showWindow() }
         monitor.onReadingUpdated = { [weak self] reading in

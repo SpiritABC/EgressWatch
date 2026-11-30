@@ -44,6 +44,8 @@ struct Reading: Equatable, Codable {
     var source = ""
     var date = Date()
     var details: IPPureDetails?
+    var clash: ClashStatus?
+    var clashValidUntil: Date?
 
     static func located(ip: String?, country: String?, source: String) -> Self? {
         guard let ip, IPv4Address(ip) != nil || IPv6Address(ip) != nil,

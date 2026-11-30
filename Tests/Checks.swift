@@ -182,6 +182,15 @@ import Foundation
         fixture.feed = WidgetFeed(reading: initial, minutes: 60)
         let first = await widget.update(at: t)
         expect(first.reading == initial && fixture.providers.isEmpty, "widget uses published IPPure profile without second query")
+        var withClash = initial
+        withClash.clash = ClashStatus(state: .healthy, checkedAt: t)
+        withClash.clashValidUntil = t.addingTimeInterval(66)
+        fixture.feed = WidgetFeed(reading: withClash, minutes: 60)
+        let guarded = await widget.update(at: t)
+        expect(guarded.reading(at: t).clash?.state == .healthy &&
+               guarded.reading(at: t.addingTimeInterval(66)).clash == nil &&
+               guarded.reading(at: t.addingTimeInterval(66)).ip == initial.ip,
+               "widget Clash ages independently of IP without making a second request")
         let manualTime = t.addingTimeInterval(300)
         let manual = Reading(state: .offline, source: "No network connection", date: manualTime)
         fixture.feed = WidgetFeed(reading: manual, minutes: 60)
@@ -217,6 +226,8 @@ import Foundation
     }
 
     static func main() async throws {
+        try await ClashChecks.run()
+        try await clashMonitorChecks()
         incidentChecks()
         await pollingChecks()
         try await detailChecks()
@@ -264,7 +275,7 @@ import Foundation
         expect(ClaudeProcesses.nativeCLI("/usr/local/bin/claude", home: "/Users/test"), "native Claude CLI")
         expect(ClaudeProcesses.nativeCLI("/Users/test/.local/share/claude/versions/2.1.5", home: "/Users/test"), "versioned Claude CLI")
         expect(!ClaudeProcesses.nativeCLI("/Applications/Tools/claude-helper", home: "/Users/test"), "unrelated helper")
-        print("PASS · IPPure details, widget refresh, polling, updates, saved Wi-Fi, probes, incident timing, cancellation, opt-out and CLI matching")
+        print("PASS · Clash/TUN, independent polling, immediate protection, IPPure details, widget refresh, polling, updates, saved Wi-Fi, probes, incident timing, cancellation, opt-out and CLI matching")
         if CommandLine.arguments.contains("--live") {
             let reading = await EgressProbe().check(usingPrimary: true)
             print("Live HTTPS probe: \(reading.state.title) · \(reading.source) · \(reading.country)")

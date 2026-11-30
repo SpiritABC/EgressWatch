@@ -103,127 +103,228 @@ struct EgressSummary: View {
     }
 }
 
-/// A clock-independent orthographic projection. WidgetKit uses a still rendering;
-/// the two live app surfaces provide their elapsed time while their window is visible.
+/// The host supplies time only while visible. WidgetKit supplies one sample date per update.
 struct GlobeArtwork: View {
     var seconds: Double = 0
     var checkProgress: Double? = nil
     var monochrome = false
+    var interrupted = false
+    var sampleDate: Date? = nil
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var frameTime: Double {
+        guard !reduceMotion else { return 0 }
+        if let sampleDate { return sampleDate.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 71) }
+        return seconds
+    }
 
     var body: some View {
-        Canvas { context, size in
-            let compact = size.width < 210
-            let radius = min(size.height * (compact ? 0.39 : 0.50), size.width * (compact ? 0.41 : 0.23))
-            let center = CGPoint(x: size.width - radius * (compact ? 0.14 : 0.99),
-                                 y: size.height * (compact ? 0.42 : 0.48))
-            let whole = Path(CGRect(origin: .zero, size: size))
-            context.fill(whole, with: .linearGradient(
-                Gradient(colors: [Color(red: 0.028, green: 0.071, blue: 0.12),
-                                  Color(red: 0.037, green: 0.129, blue: 0.215),
-                                  Color(red: 0.071, green: 0.227, blue: 0.344)]),
-                startPoint: CGPoint(x: 0, y: size.height), endPoint: CGPoint(x: size.width, y: 0)))
-
-            var earth = context
-            earth.opacity = compact ? 0.70 : 1
-            let disk = Path(ellipseIn: CGRect(x: center.x-radius, y: center.y-radius, width: radius*2, height: radius*2))
-            let skyGlow = Gradient(stops: [.init(color: .clear, location: 0.60),
-                                           .init(color: .cyan.opacity(0.13), location: 0.76),
-                                           .init(color: .blue.opacity(0.075), location: 0.87),
-                                           .init(color: .clear, location: 1)])
-            earth.fill(whole, with: .radialGradient(skyGlow, center: center, startRadius: 0, endRadius: radius * 1.32))
-            let light = CGPoint(x: center.x + radius * 0.58, y: center.y - radius * 0.85)
-            earth.fill(disk, with: .radialGradient(Gradient(colors: [
-                Color(red: 0.21, green: 0.48, blue: 0.68), Color(red: 0.07, green: 0.25, blue: 0.41),
-                Color(red: 0.033, green: 0.12, blue: 0.23), Color(red: 0.018, green: 0.055, blue: 0.12)
-            ]), center: light, startRadius: 0, endRadius: radius * 1.85))
-
-            let longitude = -72.0 * .pi / 180 + seconds * 0.020
-            let east = SIMD3(-sin(longitude), 0, cos(longitude))
-            let north = SIMD3(-0.375 * cos(longitude), 0.927, -0.375 * sin(longitude))
-            let front = SIMD3(0.927 * cos(longitude), 0.375, 0.927 * sin(longitude))
-            func dot(_ a: SIMD3<Double>, _ b: SIMD3<Double>) -> Double { (a*b).sum() }
-            func project(_ v: SIMD3<Double>) -> CGPoint {
-                let x = dot(v, east), y = dot(v, north)
-                return CGPoint(x: center.x + radius * (0.990*x + 0.139*y),
-                               y: center.y + radius * (0.139*x - 0.990*y))
+        ZStack {
+            LinearGradient(colors: [Color(red: 0.036, green: 0.071, blue: 0.125),
+                                    Color(red: 0.063, green: 0.122, blue: 0.198),
+                                    Color(red: 0.091, green: 0.188, blue: 0.254)],
+                           startPoint: .bottomLeading, endPoint: .topTrailing)
+            Canvas { context, size in
+                let compact = size.width < 210
+                let card = size.width < 420
+                let scale = min(size.height / 142, size.width / (compact ? 263 : card ? 385 : 475))
+                let origin = CGPoint(x: size.width - (compact ? 32 : card ? 44 : 101) * scale,
+                                     y: size.height * (compact ? 0.24 : card ? 0.28 : 0.44))
+                context.translateBy(x: origin.x, y: origin.y)
+                context.scaleBy(x: scale, y: scale)
+                context.opacity = compact ? 0.57 : card ? 0.80 : 1
+                let relay = RelayScene(time: frameTime, interrupted: interrupted)
+                relay.draw(in: context, progress: reduceMotion ? nil : checkProgress, showTerminal: !card)
             }
-            var dots = [Path](repeating: Path(), count: 4)
-            for point in GlobeLand.points {
-                let z = dot(point, front)
-                guard z > 0.035 else { continue }
-                let p = project(point)
-                let intensity = 0.44 + 0.27 * dot(point, east) + 0.24 * dot(point, north) + 0.12 * z
-                let band = min(3, max(0, Int(intensity * 4)))
-                let r = radius * (0.0086 + 0.0033 * z)
-                dots[band].addEllipse(in: CGRect(x: p.x-r, y: p.y-r, width: 2*r, height: 2*r))
-            }
-            let polarBlue = Color(red: 0.67, green: 0.90, blue: 1)
-            for (index, path) in dots.enumerated() {
-                earth.fill(path, with: .color(polarBlue.opacity(0.35 + 0.19 * Double(index))))
-            }
-            earth.stroke(disk, with: .linearGradient(Gradient(colors: [
-                .white.opacity(0.84), .cyan.opacity(0.54), .clear, .white.opacity(0.1)
-            ]), startPoint: light, endPoint: CGPoint(x: center.x-radius*0.6, y: center.y+radius*0.85)),
-            lineWidth: max(0.65, radius * 0.014))
-
-            for (index, samples) in Self.routes.enumerated() {
-                let color = index == 0 ? Color(red: 0.70, green: 0.98, blue: 1)
-                                       : Color(red: 0.88, green: 0.80, blue: 1)
-                var line = Path()
-                var connected = false
-                for p in samples {
-                    guard dot(p, front) > 0 else { connected = false; continue }
-                    if connected { line.addLine(to: project(p)) } else { line.move(to: project(p)) }
-                    connected = true
+            .id(reduceMotion ? nil : sampleDate)
+            .transition(reduceMotion ? .identity : .opacity)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.42), value: sampleDate)
+            GeometryReader { proxy in
+                let card = proxy.size.width < 420
+                let ink = Color(red: 0.036, green: 0.068, blue: 0.122)
+                LinearGradient(stops: [.init(color: ink.opacity(0.90), location: 0),
+                                       .init(color: ink.opacity(0.55), location: card ? 0.49 : 0.48),
+                                       .init(color: .clear, location: card ? 0.83 : 0.65)],
+                               startPoint: .leading, endPoint: .trailing)
+                if card {
+                    LinearGradient(stops: [.init(color: .clear, location: 0.36),
+                                           .init(color: ink.opacity(0.38), location: 0.62),
+                                           .init(color: ink.opacity(0.94), location: 1)],
+                                   startPoint: .top, endPoint: .bottom)
                 }
-                earth.stroke(line, with: .color(color.opacity(0.61)), lineWidth: max(0.55, radius * 0.009))
-                let period = index == 0 ? 7.0 : 10.0
-                let cycle = (seconds / period + (index == 0 ? 0.22 : 0.65)).truncatingRemainder(dividingBy: 1)
-                let sample = samples[min(samples.count-1, Int(max(0,cycle)*Double(samples.count-1)))]
-                if dot(sample, front) > 0 {
-                    let spot = project(sample)
-                    let glow = max(2.2, radius * 0.05)
-                    earth.fill(Path(ellipseIn: CGRect(x: spot.x-glow, y: spot.y-glow, width: 2*glow, height: 2*glow)),
-                               with: .radialGradient(Gradient(colors: [color, color.opacity(0.4), .clear]),
-                                                     center: spot, startRadius: 0, endRadius: glow))
-                    let pin = max(0.9, radius * 0.015)
-                    earth.fill(Path(ellipseIn: CGRect(x: spot.x-pin, y: spot.y-pin, width: 2*pin, height: 2*pin)),
-                               with: .color(.white))
-                }
-            }
-            if let t = checkProgress, (0..<1).contains(t) {
-                var sweep = earth
-                sweep.clip(to: disk)
-                let x = center.x-radius*1.6 + t*radius*3.2
-                sweep.fill(disk, with: .linearGradient(Gradient(colors: [.clear, .cyan.opacity(0.22), .clear]),
-                                                       startPoint: CGPoint(x: x-radius*0.25, y: center.y),
-                                                       endPoint: CGPoint(x: x+radius*0.25, y: center.y-radius*0.12)))
-            }
-            // Keep long IPs and widget actions readable over the edge of the globe.
-            if compact {
-                context.fill(whole, with: .linearGradient(Gradient(colors: [
-                    Color(red: 0.025, green: 0.068, blue: 0.12).opacity(0.75), .clear
-                ]), startPoint: CGPoint(x: size.width*0.40, y: 0), endPoint: CGPoint(x: size.width, y: 0)))
             }
         }
+        .clipped()
         .saturation(monochrome ? 0 : 1)
         .accessibilityHidden(true)
         .allowsHitTesting(false)
     }
+}
 
-    /// Illustrative great-circle arcs above the surface, independent of the user's IP.
-    private static let routes: [[SIMD3<Double>]] = {
-        func vector(_ latitude: Double, _ longitude: Double) -> SIMD3<Double> {
-            let lat = latitude * .pi / 180, lon = longitude * .pi / 180
-            return SIMD3(cos(lat)*cos(lon), sin(lat), cos(lat)*sin(lon))
-        }
-        return [(vector(37.8,-122.4), vector(51.5,-0.1)), (vector(-23.5,-46.6), vector(38.7,-9.1))].map { a,b in
-            let angle = acos(min(1, max(-1, (a*b).sum())))
-            return (0...72).map { step in
-                let f = Double(step)/72
-                let point = (a * sin((1-f)*angle) + b * sin(f*angle)) / sin(angle)
-                return point * (1 + 0.15 * sin(.pi*f))
+/// An illustrative relay and two packet lanes. Their geometry carries no geographic routing data.
+private struct RelayScene {
+    let time: Double
+    let interrupted: Bool
+    private let ice = Color(red: 0.45, green: 0.93, blue: 0.99)
+    private let brass = Color(red: 1.0, green: 0.67, blue: 0.47)
+    private var signal: Color { interrupted ? brass : ice }
+
+    func draw(in context: GraphicsContext, progress: Double?, showTerminal: Bool) {
+        let field = CGRect(x: -168, y: -100, width: 335, height: 202)
+        context.fill(Path(field), with: .radialGradient(
+            Gradient(colors: [signal.opacity(0.21), signal.opacity(0.045), .clear]),
+            center: CGPoint(x: 8, y: -6), startRadius: 1, endRadius: 88))
+
+        var lattice = Path()
+        for row in -3...4 {
+            for column in -9...8 {
+                let x = CGFloat(column * 15 + (row.isMultiple(of: 2) ? 0 : 7))
+                let y = CGFloat(14 + row * 9)
+                lattice.addEllipse(in: CGRect(x: x, y: y, width: 1.2, height: 0.8))
             }
         }
-    }()
+        context.fill(lattice, with: .color(ice.opacity(0.25)))
+        // Opposing traces meet the actual ports of the illustrated relay.
+        drawLane(in: context, start: CGPoint(x: -146, y: 45), bend: CGPoint(x: -89, y: -3),
+                 end: CGPoint(x: -38, y: 26), phase: time / 5.2 + 0.62, color: ice)
+        drawLane(in: context, start: CGPoint(x: 123, y: -23), bend: CGPoint(x: 79, y: 26),
+                 end: CGPoint(x: 38, y: 26), phase: time / 6.4 + 0.29, color: brass, broken: interrupted)
+
+        if showTerminal {
+            let panel = Path(roundedRect: CGRect(x: -159, y: 36, width: 13, height: 8),
+                             cornerRadius: 1.25)
+            context.fill(panel, with: .color(Color(red: 0.052, green: 0.12, blue: 0.17)))
+            context.stroke(panel, with: .color(ice.opacity(0.68)), lineWidth: 0.9)
+            var foot = Path()
+            foot.move(to: CGPoint(x: -161, y: 46))
+            foot.addLine(to: CGPoint(x: -144.5, y: 46))
+            context.stroke(foot, with: .color(ice.opacity(0.76)), style: StrokeStyle(lineWidth: 1.2, lineCap: .round))
+        }
+        drawDock(in: context)
+        drawGlobe(in: context)
+
+        if let progress, (0..<1).contains(progress) {
+            let width = 44 + 43 * progress
+            let rim = Path(ellipseIn: CGRect(x: -width, y: 20 - width * 0.35,
+                                              width: width * 2, height: width * 0.7))
+            context.stroke(rim, with: .color(signal.opacity(0.78 * (1 - progress))), lineWidth: 1.5)
+        }
+    }
+
+    private func drawLane(in context: GraphicsContext, start: CGPoint, bend: CGPoint, end: CGPoint,
+                          phase: Double, color: Color, broken: Bool = false) {
+        var trace = Path()
+        trace.move(to: start)
+        trace.addQuadCurve(to: end, control: bend)
+        context.stroke(trace, with: .color(color.opacity(0.10)), lineWidth: 3.6)
+        context.stroke(trace, with: .color(color.opacity(0.64)),
+                       style: StrokeStyle(lineWidth: 0.95, lineCap: .round, dash: broken ? [3, 5] : []))
+        var lower = context
+        lower.translateBy(x: 0, y: 4.5)
+        lower.stroke(trace, with: .color(color.opacity(0.27)), lineWidth: 0.65)
+        guard !broken else { return }
+        let t = phase - floor(phase)
+        func point(_ fraction: Double) -> CGPoint {
+            let u = 1 - fraction
+            return CGPoint(x: u*u*start.x + 2*u*fraction*bend.x + fraction*fraction*end.x,
+                           y: u*u*start.y + 2*u*fraction*bend.y + fraction*fraction*end.y)
+        }
+        let packet = point(t)
+        var trail = Path()
+        trail.move(to: point(max(0, t-0.085)))
+        trail.addLine(to: packet)
+        context.stroke(trail, with: .color(color.opacity(0.9)), style: StrokeStyle(lineWidth: 1.8, lineCap: .round))
+        light(in: context, at: packet, radius: 5.0, color: color)
+    }
+
+    private func drawDock(in context: GraphicsContext) {
+        func deck(_ y: CGFloat, _ width: CGFloat) -> Path {
+            let depth = width * 0.40
+            return polygon([CGPoint(x: -width, y: y), CGPoint(x: -width*0.45, y: y-depth),
+                            CGPoint(x: width*0.45, y: y-depth), CGPoint(x: width, y: y),
+                            CGPoint(x: width*0.45, y: y+depth), CGPoint(x: -width*0.45, y: y+depth)])
+        }
+        let navy = Color(red: 0.056, green: 0.105, blue: 0.151)
+        let graphite = Color(red: 0.112, green: 0.194, blue: 0.235)
+        let base = deck(33, 44)
+        context.fill(base, with: .color(navy))
+        context.stroke(base, with: .color(ice.opacity(0.30)), lineWidth: 0.9)
+        let front = polygon([CGPoint(x: -43, y: 21), CGPoint(x: -19, y: 38), CGPoint(x: 19, y: 38),
+                             CGPoint(x: 43, y: 21), CGPoint(x: 43, y: 29), CGPoint(x: 19, y: 46),
+                             CGPoint(x: -19, y: 46), CGPoint(x: -43, y: 29)])
+        context.fill(front, with: .linearGradient(Gradient(colors: [graphite, navy, graphite]),
+                                                  startPoint: CGPoint(x: -44, y: 25), endPoint: CGPoint(x: 44, y: 25)))
+        context.stroke(front, with: .color(ice.opacity(0.33)), lineWidth: 0.65)
+        let top = deck(21, 43)
+        context.fill(top, with: .linearGradient(Gradient(colors: [graphite, navy, graphite]),
+                                                startPoint: CGPoint(x: -42, y: 11), endPoint: CGPoint(x: 40, y: 35)))
+        context.stroke(top, with: .color(signal.opacity(0.87)), lineWidth: 1.05)
+        context.stroke(deck(21, 35), with: .color(signal.opacity(0.32)), lineWidth: 0.65)
+        var aperture = Path()
+        aperture.move(to: CGPoint(x: -9, y: 41.3))
+        aperture.addLine(to: CGPoint(x: 8, y: 41.3))
+        context.stroke(aperture, with: .color(signal.opacity(0.62)), style: StrokeStyle(lineWidth: 1.3, lineCap: .round))
+        light(in: context, at: CGPoint(x: 11.4, y: 41.3), radius: 2.2, color: signal)
+    }
+
+    private func drawGlobe(in context: GraphicsContext) {
+        let radius = 30.5
+        let cy = -14 + sin(time * 0.75) * 1.3
+        let center = CGPoint(x: 0, y: cy)
+        let disk = Path(ellipseIn: CGRect(x: -radius, y: cy-radius, width: 2*radius, height: 2*radius))
+        let rim = CGPoint(x: -9, y: cy-radius)
+        context.fill(disk, with: .radialGradient(Gradient(colors: [
+            Color(red: 0.22, green: 0.55, blue: 0.62), Color(red: 0.10, green: 0.29, blue: 0.38),
+            Color(red: 0.039, green: 0.118, blue: 0.19)
+        ]), center: rim, startRadius: 0, endRadius: radius * 1.8))
+        let longitude = -86.0 * .pi / 180 + time * 0.07
+        let east = SIMD3(-sin(longitude), 0, cos(longitude))
+        let north = SIMD3(-0.38*cos(longitude), 0.925, -0.38*sin(longitude))
+        let front = SIMD3(0.925*cos(longitude), 0.38, 0.925*sin(longitude))
+        var dots = Path()
+        for point in GlobeLand.points where (point*front).sum() > 0.05 {
+            let x = (point*east).sum(), y = (point*north).sum()
+            let px = radius * (0.98*x + 0.18*y), py = cy + radius * (0.18*x - 0.98*y)
+            dots.addEllipse(in: CGRect(x: px-0.40, y: py-0.40, width: 0.80, height: 0.80))
+        }
+        context.fill(dots, with: .color(Color(red: 0.70, green: 0.97, blue: 0.97)))
+        context.stroke(disk, with: .linearGradient(Gradient(colors: [.white.opacity(0.93), ice.opacity(0.50), .clear]),
+                                                  startPoint: rim, endPoint: CGPoint(x: radius, y: cy+radius)),
+                       lineWidth: 0.85)
+
+        // A canted orbit lends depth without passing into any of the dashboard controls.
+        var orbit = context
+        orbit.translateBy(x: center.x, y: center.y)
+        orbit.rotate(by: .degrees(-23))
+        let ellipse = CGRect(x: -42, y: -10, width: 84, height: 20)
+        var near = Path()
+        near.addArc(center: .zero, radius: 1, startAngle: .zero, endAngle: .degrees(180), clockwise: false,
+                    transform: CGAffineTransform(scaleX: 42, y: 10))
+        orbit.stroke(near, with: .color(brass.opacity(0.88)), lineWidth: 0.95)
+        var far = orbit
+        var outside = Path(CGRect(x: -52, y: -52, width: 104, height: 104))
+        outside.addEllipse(in: CGRect(x: -radius, y: -radius, width: 2*radius, height: 2*radius))
+        far.clip(to: outside, style: FillStyle(eoFill: true))
+        far.stroke(Path(ellipseIn: ellipse), with: .color(brass.opacity(0.55)), lineWidth: 0.78)
+        let angle = 0.9 + time * 0.46
+        let satellite = CGPoint(x: 42*cos(angle), y: 10*sin(angle))
+        if sin(angle) >= 0 || hypot(satellite.x, satellite.y) > radius {
+            light(in: orbit, at: satellite, radius: 4.8, color: brass)
+        }
+    }
+
+    private func polygon(_ vertices: [CGPoint]) -> Path {
+        var path = Path()
+        path.addLines(vertices)
+        path.closeSubpath()
+        return path
+    }
+
+    private func light(in context: GraphicsContext, at point: CGPoint, radius: CGFloat, color: Color) {
+        let glow = Path(ellipseIn: CGRect(x: point.x-radius, y: point.y-radius, width: 2*radius, height: 2*radius))
+        context.fill(glow, with: .radialGradient(Gradient(colors: [color, color.opacity(0.35), .clear]),
+                                                 center: point, startRadius: 0, endRadius: radius))
+        context.fill(Path(ellipseIn: CGRect(x: point.x-0.95, y: point.y-0.95, width: 1.9, height: 1.9)),
+                     with: .color(.white))
+    }
 }

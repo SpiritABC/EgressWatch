@@ -13,18 +13,37 @@ struct Dashboard: View {
     // The command-line SDK ships the State wrapper without the newer State macro plug-in.
     private typealias EditorState<Value> = State<Value>
     @EditorState private var intervalText = ""
-    @EditorState private var editingInterval = false
+    private enum Interval: String { case ip = "IP", clash = "Clash" }
+    @EditorState private var editingInterval: Interval? = nil
     @FocusState private var intervalFieldFocused: Bool
 
     var body: some View {
+        ViewThatFits(in: .vertical) {
+            content.fixedSize(horizontal: false, vertical: true)
+            ScrollView { content }
+        }
+        .frame(width: 528)
+        .frame(maxHeight: max(400, (NSScreen.main?.visibleFrame.height ?? 900) - 56))
+        .background(colorScheme == .dark ? Color(red: 0.105, green: 0.109, blue: 0.106)
+                                        : Color(red: 0.955, green: 0.953, blue: 0.943))
+        .onReceive(NotificationCenter.default.publisher(for: .egressWatchDashboardClosed, object: monitor)) { _ in
+            cancelInterval()
+        }
+    }
+
+    private var content: some View {
         VStack(spacing: 0) {
             statusCard
             VStack(alignment: .leading, spacing: 13) {
-                if !monitor.activity.isEmpty || monitor.remaining != nil { incident }
+                if !monitor.activity.isEmpty || !monitor.clashActivity.isEmpty || monitor.remaining != nil { incident }
                 ipDetails
                 group(title: "Network") {
-                    row("timer", title: "Check interval", detail: intervalHint) {
-                        intervalEditor
+                    row("globe", title: "IP check interval", detail: intervalHint(.ip)) {
+                        intervalEditor(.ip)
+                    }
+                    rowSeparator
+                    row("point.3.connected.trianglepath.dotted", title: "Clash check interval", detail: intervalHint(.clash)) {
+                        intervalEditor(.clash)
                     }
                     rowSeparator
                     row("wifi", title: "Recovery Wi-Fi", detail: monitor.loadingNetworks
@@ -37,9 +56,15 @@ struct Dashboard: View {
                     }
                 }
                 group(title: "Automation") {
-                    row("shield.lefthalf.filled", title: "Auto-quit Claude",
+                    row("shield.lefthalf.filled", title: "Quit Claude on an unsafe exit",
                         detail: "Quit Desktop and Code if the exit is still offline or outside the US 10 seconds after retrying Wi-Fi.") {
-                        Toggle("Auto-quit Claude", isOn: $monitor.automatic)
+                        Toggle("Quit Claude on an unsafe exit", isOn: $monitor.automatic)
+                            .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                    }
+                    rowSeparator
+                    row("bolt.shield", title: "Quit Claude on Clash failure",
+                        detail: "Immediately quit active Claude sessions if Clash Verge stops or TUN is off.") {
+                        Toggle("Quit Claude on Clash failure", isOn: $monitor.protectClash)
                             .labelsHidden().toggleStyle(.switch).controlSize(.small)
                     }
                     rowSeparator
@@ -63,17 +88,11 @@ struct Dashboard: View {
             .padding(.horizontal, 20)
             .padding(.vertical, 14)
         }
-        .frame(width: 528)
-        .background(colorScheme == .dark ? Color(red: 0.105, green: 0.109, blue: 0.106)
-                                        : Color(red: 0.955, green: 0.953, blue: 0.943))
-        .onReceive(NotificationCenter.default.publisher(for: .egressWatchDashboardClosed, object: monitor)) { _ in
-            cancelInterval()
-        }
     }
 
     private var statusCard: some View {
         DashboardHero(reading: monitor.reading, busy: monitor.busy, refresh: monitor.refresh)
-            .background { LiveGlobe(checking: monitor.busy) }
+            .background { LiveGlobe(checking: monitor.busy, interrupted: monitor.reading.routeInterrupted) }
     }
 
     private var incident: some View {
@@ -86,6 +105,7 @@ struct Dashboard: View {
                         .fontWeight(.semibold)
                 }
                 if !monitor.activity.isEmpty { Text(monitor.activity).textSelection(.enabled) }
+                if !monitor.clashActivity.isEmpty { Text(monitor.clashActivity).textSelection(.enabled) }
             }
         }
         .font(.callout)
@@ -135,24 +155,32 @@ struct Dashboard: View {
         return value
     }
 
-    private var intervalHint: String {
-        editingInterval && numericInterval == nil ? "Enter a whole number from 1 to 1,440."
-                                                     : "Time between routine exit checks."
+    private func intervalHint(_ interval: Interval) -> String {
+        if editingInterval == interval && numericInterval == nil { return "Enter a whole number from 1 to 1,440." }
+        if interval == .ip { return "Time between routine exit checks." }
+        if let last = monitor.clash?.checkedAt {
+            return "Local app and TUN · Checked " + last.formatted(date: .omitted, time: .standard)
+        }
+        return "Checks the local app and TUN mode."
     }
 
     private func applyInterval() {
-        guard let value = numericInterval else { return }
-        if value != monitor.pollMinutes { monitor.setPollMinutes(value) }
+        guard let value = numericInterval, let target = editingInterval else { return }
+        switch target {
+        case .ip: monitor.setPollMinutes(value)
+        case .clash: monitor.setClashPollMinutes(value)
+        }
         cancelInterval()
     }
 
     private func cancelInterval() {
         intervalFieldFocused = false
-        editingInterval = false
+        editingInterval = nil
     }
 
-    @ViewBuilder private var intervalEditor: some View {
-        if editingInterval {
+    @ViewBuilder private func intervalEditor(_ target: Interval) -> some View {
+        let minutes = target == .ip ? monitor.pollMinutes : monitor.clashPollMinutes
+        if editingInterval == target {
             HStack(spacing: 6) {
                 TextField("Minutes", text: $intervalText)
                     .textFieldStyle(.roundedBorder)
@@ -163,7 +191,7 @@ struct Dashboard: View {
                     .onAppear { intervalFieldFocused = true }
                     .onSubmit { applyInterval() }
                     .onExitCommand(perform: cancelInterval)
-                    .accessibilityLabel("Check interval in minutes")
+                    .accessibilityLabel("\(target.rawValue) check interval in minutes")
                     .help("Enter 1 to 1,440 minutes")
                 Text("min").font(.caption).foregroundStyle(.secondary)
                 Button("Cancel", action: cancelInterval)
@@ -175,14 +203,14 @@ struct Dashboard: View {
             .controlSize(.small)
         } else {
             HStack(spacing: 10) {
-                Text("\(monitor.pollMinutes) min").monospacedDigit()
-                    .accessibilityLabel("Every \(monitor.pollMinutes) minutes")
+                Text("\(minutes) min").monospacedDigit()
+                    .accessibilityLabel("Every \(minutes) minutes")
                 Button("Edit") {
-                    intervalText = String(monitor.pollMinutes)
-                    editingInterval = true
+                    intervalText = String(minutes)
+                    editingInterval = target
                 }
                     .controlSize(.small)
-                    .accessibilityLabel("Edit check interval")
+                    .accessibilityLabel("Edit \(target.rawValue) check interval")
             }
         }
     }
@@ -302,7 +330,10 @@ struct DashboardHero: View {
                 .foregroundStyle(.white.opacity(0.82))
             PublicIPAddress(reading: reading, size: .dashboard)
                 .textSelection(.enabled)
-            ExitLocation(reading: reading)
+            HStack(spacing: 7) {
+                ExitLocation(reading: reading)
+                ClashBadge(status: reading.clash)
+            }
             HStack(spacing: 6) {
                 Button(action: refresh) {
                     HStack(spacing: 5) {
@@ -317,7 +348,7 @@ struct DashboardHero: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain).foregroundStyle(.white)
-                .accessibilityLabel("Check IP now").help("Check IP now")
+                .accessibilityLabel("Check IP and Clash now").help("Check public IP, Clash Verge and TUN now")
                 Text(reading.source)
                     .fixedSize(horizontal: false, vertical: true)
                 if !waiting {
@@ -336,6 +367,7 @@ struct DashboardHero: View {
 
 struct LiveGlobe: View {
     let checking: Bool
+    var interrupted = false
     private typealias CheckStart = State<Date?>
     @CheckStart private var checkStart: Date? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -346,9 +378,10 @@ struct LiveGlobe: View {
             if visible && !reduceMotion {
                 TimelineView(.animation(minimumInterval: 1.0/8)) { context in
                     GlobeArtwork(seconds: max(0, context.date.timeIntervalSince(Self.epoch)),
-                                 checkProgress: checkStart.map { context.date.timeIntervalSince($0)/1.6 })
+                                 checkProgress: checkStart.map { context.date.timeIntervalSince($0)/1.6 },
+                                 interrupted: interrupted)
                 }
-            } else { GlobeArtwork() }
+            } else { GlobeArtwork(interrupted: interrupted) }
         }
         .onChange(of: checking, initial: true) { _, active in
             if active { checkStart = Date() }

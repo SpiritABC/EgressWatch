@@ -9,19 +9,20 @@ struct StatusEntry: TimelineEntry {
 
 struct StatusProvider: TimelineProvider {
     func placeholder(in context: Context) -> StatusEntry {
-        StatusEntry(date: .now, reading: Reading(state: .us, ip: "192.0.2.10", country: "US", source: "Cloudflare"))
+        let now = Date()
+        let details = IPPureDetails(city: "Portland", riskScore: 0, isResidential: true, isBroadcast: false, checkedAt: now)
+        return StatusEntry(date: now, reading: Reading(state: .us, ip: "192.0.2.10", country: "US", source: "IPPure", date: now, details: details))
     }
     func getSnapshot(in context: Context, completion: @escaping (StatusEntry) -> Void) {
         if context.isPreview { completion(placeholder(in: context)); return }
-        Task { completion(StatusEntry(date: .now, reading: await WidgetReadings.shared.check())) }
+        Task { completion(StatusEntry(date: .now, reading: await WidgetReadings.shared.update().reading)) }
     }
     func getTimeline(in context: Context, completion: @escaping (Timeline<StatusEntry>) -> Void) {
         Task {
-            let reading = await WidgetReadings.shared.check()
-            let next = WidgetReadings.shared.nextAutomaticDate(at: reading.date)
-            let current = StatusEntry(date: reading.date, reading: reading)
-            let expired = StatusEntry(date: reading.date.addingTimeInterval(75 * 60), reading: reading, expired: true)
-            completion(Timeline(entries: [current, expired], policy: .after(next)))
+            let update = await WidgetReadings.shared.update()
+            let current = StatusEntry(date: .now, reading: update.reading)
+            let expired = StatusEntry(date: update.expires, reading: update.reading, expired: true)
+            completion(Timeline(entries: [current, expired], policy: .after(update.nextCheck)))
         }
     }
 }
@@ -49,39 +50,27 @@ struct StatusWidgetContent: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            EgressSummary(reading: entry.reading, expired: entry.expired,
-                          size: compact ? .small : .medium, fullColor: fullColor)
+        VStack(alignment: .leading, spacing: compact ? 2 : 4) {
+            CardReadout(reading: entry.reading, compact: compact, expired: entry.expired, fullColor: fullColor)
                 .invalidatableContent()
-            Spacer(minLength: 2)
-            HStack(spacing: compact ? 3 : 7) {
+            Spacer(minLength: 0)
+            HStack(spacing: compact ? 2 : 5) {
                 Label(entry.reading.date.formatted(date: .omitted, time: .standard), systemImage: "clock")
-                    .font(.system(size: compact ? 9 : 10, weight: .medium))
-                    .monospacedDigit()
+                    .font(.system(size: compact ? 8.5 : 9.5, weight: .medium))
+                    .monospacedDigit().lineLimit(1).minimumScaleFactor(0.78)
                     .contentTransition(.numericText())
-                    .foregroundStyle(fullColor ? Color.white.opacity(0.83) : .secondary)
+                    .foregroundStyle(fullColor ? Color.white.opacity(0.82) : .secondary)
                     .accessibilityLabel("Last checked \(entry.reading.date.formatted(date: .omitted, time: .standard))")
                     .invalidatableContent()
                 Spacer(minLength: 1)
-                if !compact {
-                    Link(destination: URL(string: "egresswatch://close-claude")!) {
-                        Text("Quit Claude…").font(.system(size: 11, weight: .medium))
-                            .padding(.horizontal, 3).padding(.vertical, 5)
-                    }
-                    .foregroundStyle(fullColor ? Color.white : .primary)
+                Link(destination: URL(string: "egresswatch://close-claude")!) {
+                    CardActionLabel(quit: true, compact: compact, fullColor: fullColor)
                 }
+                .accessibilityLabel("Quit Claude")
+                .help("Quit Claude")
                 Link(destination: URL(string: "egresswatch://refresh-widget")!) {
-                    HStack(spacing: 4) {
-                        Image(systemName: "arrow.clockwise")
-                        if !compact { Text("Check now") }
-                    }
-                    .font(.system(size: 11, weight: .semibold))
-                    .padding(.horizontal, compact ? 0 : 8)
-                    .frame(minWidth: compact ? 28 : 0, minHeight: 26)
-                    .background(fullColor ? Color(red: 0.10, green: 0.20, blue: 0.29) : Color.secondary.opacity(0.12), in: Capsule())
-                    .contentShape(Rectangle())
+                    CardActionLabel(quit: false, compact: compact, fullColor: fullColor)
                 }
-                .foregroundStyle(fullColor ? Color.white : .primary)
                 .accessibilityLabel("Check IP now")
             }
         }

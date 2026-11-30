@@ -1,7 +1,7 @@
 import Foundation
 import Network
 
-enum ExitState: Equatable {
+enum ExitState: String, Codable {
     case us, foreign, offline, unknown
 
     var unsafe: Bool { self == .foreign || self == .offline }
@@ -23,18 +23,75 @@ enum ExitState: Equatable {
     }
 }
 
-struct Reading: Equatable {
+struct IPPureDetails: Codable, Equatable {
+    let city: String?
+    let riskScore: Int?
+    let isResidential: Bool?
+    let isBroadcast: Bool?
+    var isDataCenter: Bool? = nil
+    let checkedAt: Date
+
+    var networkType: String? {
+        if isDataCenter == true { return "Data center" }
+        return isResidential.map { $0 ? "Residential" : "Non-residential" }
+    }
+}
+
+struct Reading: Equatable, Codable {
     let state: ExitState
     var ip = ""
     var country = ""
     var source = ""
     var date = Date()
+    var details: IPPureDetails?
 
     static func located(ip: String?, country: String?, source: String) -> Self? {
         guard let ip, IPv4Address(ip) != nil || IPv6Address(ip) != nil,
               let code = country?.uppercased(), Locale.Region.isoRegions.contains(Locale.Region(code))
         else { return nil }
         return Reading(state: code == "US" ? .us : .foreign, ip: ip, country: code, source: source)
+    }
+}
+
+/// Keep at most one IPPure observation, and retain its original sampling time.
+struct IPPureDetailsCache {
+    private static let key = "lastIPPureDetails"
+    static let lifetime: TimeInterval = 24 * 3600
+    let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard) { self.defaults = defaults }
+
+    func remember(_ sample: Reading) {
+        if sample.details != nil, let encoded = try? JSONEncoder().encode(sample) {
+            defaults.set(encoded, forKey: Self.key)
+        }
+    }
+
+    func applying(to sample: Reading, at now: Date) -> Reading {
+        if sample.source == "IPPure" {
+            if sample.details == nil { defaults.removeObject(forKey: Self.key) }
+            else { remember(sample) }
+            return sample
+        }
+        guard !sample.ip.isEmpty,
+              let data = defaults.data(forKey: Self.key),
+              let cached = try? JSONDecoder().decode(Reading.self, from: data),
+              let details = cached.details else { return sample }
+        let age = now.timeIntervalSince(details.checkedAt)
+        guard (0..<Self.lifetime).contains(age), cached.country == sample.country,
+              Self.sameAddress(cached.ip, sample.ip) else {
+            defaults.removeObject(forKey: Self.key)
+            return sample
+        }
+        var result = sample
+        result.details = details
+        return result
+    }
+
+    private static func sameAddress(_ lhs: String, _ rhs: String) -> Bool {
+        if let a = IPv4Address(lhs), let b = IPv4Address(rhs) { return a.rawValue == b.rawValue }
+        if let a = IPv6Address(lhs), let b = IPv6Address(rhs) { return a.rawValue == b.rawValue }
+        return false
     }
 }
 
@@ -79,10 +136,18 @@ struct PollSchedule {
         min(supportedMinutes.upperBound, max(supportedMinutes.lowerBound, minutes))
     }
     private var interval: TimeInterval { TimeInterval(minutes * 60) }
+    var retryAfter: Date? { defaults.object(forKey: "ippureRetryAfter") as? Date }
+    private var cooldown: Date { retryAfter ?? .distantPast }
     private var primaryDue: Date {
         let last = defaults.object(forKey: "lastIPPureAttempt") as? Date ?? .distantPast
-        let cooldown = defaults.object(forKey: "ippureRetryAfter") as? Date ?? .distantPast
         return max(last.addingTimeInterval(interval), cooldown)
+    }
+
+    func usesPrimary(for request: PollRequests.Kind, routine: Bool, at now: Date) -> Bool {
+        switch request {
+        case .scheduled: return routine && reservePrimary(at: now)
+        case .manual, .widget: return now >= cooldown
+        }
     }
 
     func reservePrimary(at now: Date) -> Bool {
@@ -155,7 +220,8 @@ struct EgressProbe {
         }
         if case let .http(200, data, _) = first,
            let body = try? JSONDecoder().decode(IPInfo.self, from: data),
-           let reading = Reading.located(ip: body.ip, country: body.countryCode, source: "IPPure") {
+           var reading = Reading.located(ip: body.ip, country: body.countryCode, source: "IPPure") {
+            reading.details = body.details(at: reading.date)
             return reading
         }
         let second = await fetch(Self.backup)
@@ -179,5 +245,33 @@ struct EgressProbe {
     private struct IPInfo: Decodable {
         let ip: String
         let countryCode: String
+        let city: String?
+        let isResidential: Bool?
+        let isBroadcast: Bool?
+        let isDataCenter: Bool?
+        let fraudScore: Int?
+
+        private enum CodingKeys: String, CodingKey { case ip, countryCode, city, isResidential, isBroadcast, isDataCenter, fraudScore }
+
+        init(from decoder: Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            ip = try fields.decode(String.self, forKey: .ip)
+            countryCode = try fields.decode(String.self, forKey: .countryCode)
+            // A malformed optional profile field must not discard a usable exit.
+            let name = try? fields.decode(String.self, forKey: .city).trimmingCharacters(in: .whitespacesAndNewlines)
+            city = name.flatMap { $0.isEmpty ? nil : $0 }
+            isResidential = try? fields.decode(Bool.self, forKey: .isResidential)
+            isBroadcast = try? fields.decode(Bool.self, forKey: .isBroadcast)
+            isDataCenter = try? fields.decode(Bool.self, forKey: .isDataCenter)
+            let score = try? fields.decode(Int.self, forKey: .fraudScore)
+            // IPPure documents its risk score for IPv4; IPv6 may carry a placeholder.
+            fraudScore = IPv4Address(ip) == nil ? nil : score.flatMap { $0 >= 0 ? $0 : nil }
+        }
+
+        func details(at date: Date) -> IPPureDetails? {
+            guard city != nil || fraudScore != nil || isResidential != nil || isBroadcast != nil || isDataCenter != nil else { return nil }
+            return IPPureDetails(city: city, riskScore: fraudScore, isResidential: isResidential,
+                                 isBroadcast: isBroadcast, isDataCenter: isDataCenter, checkedAt: date)
+        }
     }
 }

@@ -26,6 +26,8 @@ import WidgetKit
     @Published private(set) var login = SMAppService.mainApp.status
     @Published private(set) var loginMessage = ""
     var onIncident: (() -> Void)?
+    var onReadingUpdated: ((Reading) -> Void)?
+    var ippureRetryAfter: Date? { schedule.retryAfter }
     private var incident = Incident()
     private let path = NWPathMonitor()
     private var network: NWPath.Status?
@@ -33,6 +35,7 @@ import WidgetKit
     private var next: Double = 0
     private var requests = PollRequests()
     private let schedule: PollSchedule
+    private let detailsCache = IPPureDetailsCache()
     private var timer: Timer?
     private var asleep = false
     private var now: Double { ProcessInfo.processInfo.systemUptime }
@@ -115,7 +118,7 @@ import WidgetKit
             let seconds = max(0, Int(ceil(deadline - now)))
             if remaining != seconds { remaining = seconds }
         } else if remaining != nil { remaining = nil }
-        guard !busy, let request = requests.take(scheduledDue: network != nil && now >= next) else { return }
+        guard !busy, network != nil, let request = requests.take(scheduledDue: now >= next) else { return }
         let version = revision
         let started = now
         let routine = incident.phase == .idle || incident.phase == .handled
@@ -125,7 +128,7 @@ import WidgetKit
             if request == .scheduled && network == .unsatisfied {
                 result = Reading(state: .offline, source: "No network connection")
             } else {
-                let usePrimary = request == .scheduled && routine && schedule.reservePrimary(at: .now)
+                let usePrimary = schedule.usesPrimary(for: request, routine: routine, at: .now)
                 result = await EgressProbe().check(usingPrimary: usePrimary) { until in
                     self.schedule.rateLimited(until: until, at: .now)
                 }
@@ -137,15 +140,15 @@ import WidgetKit
                 return
             }
             requests.finish(request, routine: routine, at: result.date)
-            accept(result, started: started, reloadWidget: request == .widget)
+            accept(result, started: started)
             tick()
         }
     }
 
-    private func accept(_ result: Reading, started: Double, reloadWidget: Bool) {
-        let previous = reading.state
-        reading = result
-        if reloadWidget || previous != result.state { WidgetCenter.shared.reloadTimelines(ofKind: "EgressWatchStatus") }
+    private func accept(_ result: Reading, started: Double) {
+        reading = detailsCache.applying(to: result, at: .now)
+        onReadingUpdated?(reading)
+        WidgetCenter.shared.reloadTimelines(ofKind: "EgressWatchStatus")
         let wasActive = incident.phase != .idle
         let action = incident.observe(result.state, started: started, now: now, automatic: automatic)
         if wasActive && incident.phase == .idle {

@@ -1,33 +1,104 @@
 import Foundation
 
-/// Every real snapshot/timeline probes the current route. An early manual reload
-/// preserves the next hourly update, including when WidgetKit restarts the extension.
-struct WidgetReadings {
-    static let shared = WidgetReadings()
-    let defaults: UserDefaults
-    let fetch: () async -> Reading
+/// WidgetKit asks for snapshots and timelines independently for each placement.
+/// Use the host's most recent observation, or coalesce a standalone probe when it expires.
+actor WidgetReadings {
+    struct Update {
+        let reading: Reading
+        let nextCheck: Date
+        let expires: Date
+    }
 
-    init(defaults: UserDefaults = .standard,
-         fetch: @escaping () async -> Reading = { await EgressProbe().check(usingPrimary: false) }) {
-        self.defaults = defaults
+    typealias Fetch = (Bool, (Date?) async -> Void) async -> Reading
+    static let shared = WidgetReadings()
+    private let schedule: PollSchedule
+    private let detailsCache: IPPureDetailsCache
+    private let loadFeed: () -> WidgetFeed?
+    private let fetch: Fetch
+    private var inFlight: Task<Reading, Never>?
+
+    init(defaults: UserDefaults = .standard, loadFeed: @escaping () -> WidgetFeed? = WidgetFeed.load,
+         fetch: @escaping Fetch = { primary, onLimit in
+             await EgressProbe().check(usingPrimary: primary, onRateLimit: onLimit)
+         }) {
+        schedule = PollSchedule(defaults: defaults)
+        detailsCache = IPPureDetailsCache(defaults: defaults)
+        self.loadFeed = loadFeed
         self.fetch = fetch
     }
 
-    func check() async -> Reading { await fetch() }
-
-    func nextAutomaticDate(at now: Date) -> Date {
-        let interval: TimeInterval = 3600
-        let stored = defaults.object(forKey: "widgetNextAutomaticCheck") as? Date ?? now
-        if stored > now && stored.timeIntervalSince(now) <= interval { return stored }
-        let next: Date
-        if stored <= now {
-            let periods = floor(now.timeIntervalSince(stored) / interval) + 1
-            next = stored.addingTimeInterval(periods * interval)
-        } else {
-            // The wall clock moved backwards.
-            next = now.addingTimeInterval(interval)
+    func update(at now: Date = .now) async -> Update {
+        let feed = loadFeed()
+        if let feed {
+            if schedule.minutes != feed.minutes { schedule.minutes = feed.minutes }
+            if let end = feed.retryAfter, end > now, end > (schedule.retryAfter ?? .distantPast) {
+                schedule.rateLimited(until: end, at: now)
+            }
         }
-        defaults.set(next, forKey: "widgetNextAutomaticCheck")
-        return next
+        let interval = TimeInterval(schedule.minutes * 60)
+        let grace = min(30, interval / 10)
+        let anchor = nextRegularDate(at: now, interval: interval)
+        let shared = feed?.reading
+        if let shared, isFresh(shared, at: now, for: interval + grace) {
+            return update(for: shared, next: anchor, interval: interval, grace: grace, shared: true)
+        }
+        let previousLocal = schedule.defaults.data(forKey: "standaloneWidgetReading").flatMap {
+            try? JSONDecoder().decode(Reading.self, from: $0)
+        }
+        if let local = previousLocal, isFresh(local, at: now, for: interval) {
+            return update(for: local, next: anchor, interval: interval, grace: grace, shared: false)
+        }
+        let newestHost = shared.flatMap { $0.date > (previousLocal?.date ?? .distantPast) ? $0 : nil }
+        let local = await standalone(at: now, previousHost: newestHost)
+        // A manual host check may have completed while the standalone query was in flight.
+        if let latest = loadFeed()?.reading, latest.date != shared?.date,
+           isFresh(latest, at: max(now, latest.date), for: interval + grace) {
+            return update(for: latest, next: anchor, interval: interval, grace: grace, shared: true)
+        }
+        return update(for: local, next: anchor, interval: interval, grace: grace, shared: false)
+    }
+
+    private func isFresh(_ reading: Reading, at now: Date, for duration: TimeInterval) -> Bool {
+        (0..<duration).contains(now.timeIntervalSince(reading.date))
+    }
+
+    private func update(for reading: Reading, next: Date, interval: TimeInterval,
+                        grace: TimeInterval, shared: Bool) -> Update {
+        let due = reading.date.addingTimeInterval(interval)
+        let expires = due.addingTimeInterval(grace)
+        return Update(reading: reading, nextCheck: min(next, shared ? expires : due), expires: expires)
+    }
+
+    private func nextRegularDate(at now: Date, interval: TimeInterval) -> Date {
+        let key = "widgetAutomaticAnchor"
+        guard let anchor = schedule.defaults.object(forKey: key) as? Date, anchor <= now else {
+            schedule.defaults.set(now, forKey: key)
+            return now.addingTimeInterval(interval)
+        }
+        let periods = floor(now.timeIntervalSince(anchor) / interval) + 1
+        return anchor.addingTimeInterval(periods * interval)
+    }
+
+    private func standalone(at now: Date, previousHost: Reading?) async -> Reading {
+        if let inFlight { return await inFlight.value }
+        let usePrimary = schedule.reservePrimary(at: now)
+        let task = Task {
+            let sample = await fetch(usePrimary) { end in self.schedule.rateLimited(until: end, at: now) }
+            if let previousHost, let details = previousHost.details,
+               (0..<IPPureDetailsCache.lifetime).contains(now.timeIntervalSince(details.checkedAt)),
+               sample.source != "IPPure" {
+                // A saved host profile can fill a standalone fallback only for the same IP and country.
+                detailsCache.remember(previousHost)
+            }
+            let reading = detailsCache.applying(to: sample, at: max(now, sample.date))
+            if let data = try? JSONEncoder().encode(reading) {
+                schedule.defaults.set(data, forKey: "standaloneWidgetReading")
+            }
+            return reading
+        }
+        inFlight = task
+        let result = await task.value
+        inFlight = nil
+        return result
     }
 }

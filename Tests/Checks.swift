@@ -50,9 +50,14 @@ import Foundation
         let policy = PollSchedule(defaults: defaults)
         let t = Date(timeIntervalSince1970: 1_800_000_000)
         expect(policy.minutes == 60 && policy.reservePrimary(at: t), "initial hourly IPPure reservation")
-        expect(!policy.reservePrimary(at: t.addingTimeInterval(3)), "path and manual check respect primary quota")
+        let tap = t.addingTimeInterval(3)
+        expect(!policy.usesPrimary(for: .scheduled, routine: true, at: tap), "path-triggered automatic check respects quota")
+        for kind in [PollRequests.Kind.manual, .widget] {
+            expect(policy.usesPrimary(for: kind, routine: false, at: tap), "explicit checks use IPPure, even during an incident")
+        }
         expect(policy.routineDelay(after: t, at: t, networkAvailable: true) == 3600, "healthy hourly cadence")
-        expect(policy.routineDelay(after: t.addingTimeInterval(60), at: t.addingTimeInterval(60), networkAvailable: true) == 3540, "event probe preserves original primary deadline")
+        expect(policy.routineDelay(after: t.addingTimeInterval(60), at: t.addingTimeInterval(60), networkAvailable: true) == 3540, "extra checks preserve original primary deadline")
+        expect(!policy.usesPrimary(for: .scheduled, routine: false, at: t.addingTimeInterval(3600)), "incident verification never consumes primary reservation")
         policy.minutes = 120
         expect(!policy.reservePrimary(at: t.addingTimeInterval(3600)), "longer interval moves the deadline")
         policy.minutes = 0
@@ -60,9 +65,11 @@ import Foundation
         let blockedUntil = t.addingTimeInterval(10_000)
         policy.rateLimited(until: blockedUntil, at: t)
         let restarted = PollSchedule(defaults: UserDefaults(suiteName: suite)!)
-        expect(!restarted.reservePrimary(at: blockedUntil.addingTimeInterval(-1)), "429 survives relaunch and manual checks")
+        for kind in [PollRequests.Kind.manual, .widget, .scheduled] {
+            expect(!restarted.usesPrimary(for: kind, routine: true, at: blockedUntil.addingTimeInterval(-1)), "persisted 429 also applies to explicit checks")
+        }
         expect(restarted.routineDelay(after: t, at: t, networkAvailable: true) == 60, "fallback uses configured interval during cooldown")
-        expect(restarted.reservePrimary(at: blockedUntil), "429 expires")
+        expect(restarted.usesPrimary(for: .widget, routine: true, at: blockedUntil) && restarted.reservePrimary(at: blockedUntil), "429 expires; manual request does not consume a due schedule")
         restarted.rateLimited(until: nil, at: blockedUntil)
         expect(!restarted.reservePrimary(at: blockedUntil.addingTimeInterval(3599)), "missing Retry-After backs off an hour")
         restarted.minutes = 50_000
@@ -82,7 +89,7 @@ import Foundation
         requests.retry(.widget)
         expect(requests.take(scheduledDue: false) == .widget, "manual check retries after a path change")
         let alternate = EgressProbe { url in
-            expect(url == EgressProbe.backup, "widget and fast verification must never contact IPPure")
+            expect(url == EgressProbe.backup, "alternate-only verification must skip IPPure")
             return .http(200, Data("ip=192.0.2.1\nloc=US\n".utf8))
         }
         expect(await alternate.check(usingPrimary: false).source == "Cloudflare", "alternate-only reading")
@@ -95,33 +102,124 @@ import Foundation
         expect(checked.state == .us && (received?.timeIntervalSinceNow ?? 0) > 118, "forward 429 deadline even when backup succeeds")
     }
 
+    static func detailChecks() async throws {
+        func primary(_ json: String) async -> Reading {
+            await EgressProbe { url in
+                expect(url == EgressProbe.primary, "optional IPPure fields must not trigger fallback")
+                return .http(200, Data(json.utf8))
+            }.check(usingPrimary: true)
+        }
+
+        let full = await primary(#"{"ip":"192.0.2.1","countryCode":"us","city":" Portland ","fraudScore":0,"isResidential":false,"isBroadcast":true}"#)
+        expect(full.state == .us && full.details == IPPureDetails(city: "Portland", riskScore: 0, isResidential: false, isBroadcast: true, checkedAt: full.date), "preserve reported values including false/zero and profile date")
+        expect(full.details?.networkType == "Non-residential", "non-residential does not invent a datacenter classification")
+        expect(try JSONDecoder().decode(Reading.self, from: JSONEncoder().encode(full)) == full, "widget transfer preserves provider details")
+        let unknown = await primary(#"{"ip":"192.0.2.1","countryCode":"US","city":"  ","isBroadcast":null,"isResidential":"false","fraudScore":-1}"#)
+        expect(unknown.state == .us && unknown.details == nil, "missing, malformed and negative scores remain unknown; location still usable")
+        let partial = await primary(#"{"ip":"192.0.2.1","countryCode":"CA","isResidential":true,"isBroadcast":false,"fraudScore":"?"}"#)
+        expect(partial.state == .foreign && partial.details?.networkType == "Residential" && partial.details?.isBroadcast == false && partial.details?.riskScore == nil, "decode each optional trait independently")
+        let broadcastOnly = await primary(#"{"ip":"192.0.2.1","countryCode":"US","isBroadcast":false}"#)
+        expect(broadcastOnly.details?.networkType == nil, "broadcast status does not imply a network type")
+        let hosting = await primary(#"{"ip":"192.0.2.1","countryCode":"US","isResidential":false,"isDataCenter":true}"#)
+        expect(hosting.details?.networkType == "Data center", "use a datacenter classification only when explicit")
+
+        let suite = "EgressWatch.detailTests." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let cache = IPPureDetailsCache(defaults: defaults)
+        let ipv6 = await primary(#"{"ip":"2001:db8::a","countryCode":"US","city":"Portland","fraudScore":0}"#)
+        expect(ipv6.details?.riskScore == nil && ipv6.details?.city == "Portland", "IPPure does not score IPv6")
+        let later = ipv6.date.addingTimeInterval(120)
+        let alternate = Reading(state: .us, ip: "2001:0DB8:0000:0000:0000:0000:0000:000A", country: "US", source: "Cloudflare", date: later)
+        _ = cache.applying(to: ipv6, at: ipv6.date)
+        let restarted = IPPureDetailsCache(defaults: UserDefaults(suiteName: suite)!)
+        let recent = restarted.applying(to: alternate, at: later)
+        expect(recent.source == "Cloudflare" && recent.date == later && recent.details == ipv6.details, "same normalized IP and country reuse separate timestamped profile across restart")
+        expect(restarted.applying(to: Reading(state: .offline), at: later).details == nil, "offline carries no details")
+        var changed = alternate
+        changed.country = "CA"
+        expect(cache.applying(to: changed, at: later).details == nil && cache.applying(to: alternate, at: later).details == nil, "country disagreement invalidates cache")
+        _ = cache.applying(to: ipv6, at: ipv6.date)
+        changed = alternate
+        changed.ip = "2001:db8::b"
+        expect(cache.applying(to: changed, at: later).details == nil, "changed IP must not inherit metadata")
+        _ = cache.applying(to: ipv6, at: ipv6.date)
+        expect(cache.applying(to: alternate, at: ipv6.date.addingTimeInterval(IPPureDetailsCache.lifetime)).details == nil, "expire old provider profile")
+        _ = cache.applying(to: ipv6, at: ipv6.date)
+        var empty = ipv6
+        empty.details = nil
+        _ = cache.applying(to: empty, at: later)
+        expect(cache.applying(to: alternate, at: later).details == nil, "a successful empty profile replaces prior attributes")
+    }
+
     static func widgetChecks() async throws {
-        actor Requests {
-            var count = 0
-            func fresh() -> Reading {
-                count += 1
-                return Reading(state: .us, ip: "192.0.2.\(count)", country: "US", source: "Cloudflare")
+        final class Fixture {
+            let start = Date(timeIntervalSince1970: 1_800_000_000)
+            var feed: WidgetFeed?
+            var now: Date
+            var providers: [Bool] = []
+            var rateLimit: Date?
+            init() { now = start }
+            func fetch(_ primary: Bool, onLimit: (Date?) async -> Void) async -> Reading {
+                providers.append(primary)
+                if let rateLimit { await onLimit(rateLimit) }
+                await Task.yield()
+                return Reading(state: .us, ip: "192.0.2.1", country: "US",
+                               source: primary && rateLimit == nil ? "IPPure" : "Cloudflare", date: now)
             }
         }
         let suite = "EgressWatch.widgetTests." + UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
-        let requests = Requests()
-        let widget = WidgetReadings(defaults: defaults) { await requests.fresh() }
-        let initial = await widget.check()
-        let t = Date(timeIntervalSince1970: 1_800_000_000)
-        let firstDue = widget.nextAutomaticDate(at: t)
-        let tapped = await widget.check()
-        expect(initial.ip != tapped.ip && firstDue == t.addingTimeInterval(3600), "manual widget reload always fetches")
-        let reopened = WidgetReadings(defaults: UserDefaults(suiteName: suite)!) { await requests.fresh() }
-        expect(reopened.nextAutomaticDate(at: t.addingTimeInterval(100)) == firstDue, "manual reload leaves automatic widget time unchanged after restart")
-        expect(reopened.nextAutomaticDate(at: firstDue.addingTimeInterval(10)) == firstDue.addingTimeInterval(3600), "late widget update preserves hourly anchor")
-        expect(await requests.count == 2, "separate timeline requests each fetch")
+        let fixture = Fixture()
+        let t = fixture.start
+        func instance() -> WidgetReadings {
+            WidgetReadings(defaults: defaults, loadFeed: { fixture.feed }, fetch: fixture.fetch)
+        }
+        let widget = instance()
+        let details = IPPureDetails(city: "Seattle", riskScore: 0, isResidential: true, isBroadcast: false, checkedAt: t)
+        let initial = Reading(state: .us, ip: "192.0.2.1", country: "US", source: "IPPure", date: t, details: details)
+        fixture.feed = WidgetFeed(reading: initial, minutes: 60)
+        let first = await widget.update(at: t)
+        expect(first.reading == initial && fixture.providers.isEmpty, "widget uses published IPPure profile without second query")
+        let manualTime = t.addingTimeInterval(300)
+        let manual = Reading(state: .offline, source: "No network connection", date: manualTime)
+        fixture.feed = WidgetFeed(reading: manual, minutes: 60)
+        let next = await widget.update(at: manualTime)
+        expect(next.reading == manual && next.nextCheck == first.nextCheck && fixture.providers.isEmpty, "host manual update immediately replaces result and preserves timer")
+        fixture.feed = WidgetFeed(reading: manual, minutes: 1)
+        let near = await widget.update(at: manualTime.addingTimeInterval(60))
+        expect(near.nextCheck == manualTime.addingTimeInterval(66) && fixture.providers.isEmpty, "short host grace never pushes a stale fallback out another interval")
+        fixture.now = near.nextCheck
+        async let a = widget.update(at: near.nextCheck)
+        async let b = widget.update(at: near.nextCheck)
+        let both = await (a, b)
+        expect(fixture.providers == [true] && both.0.reading == both.1.reading, "stale host falls back to one IPPure request across widget families")
+        let reopened = instance()
+        expect(await reopened.update(at: fixture.now.addingTimeInterval(10)).reading == both.0.reading && fixture.providers == [true], "persist standalone reading across extension relaunch")
+        let unknown = Reading(state: .unknown, source: "Location unavailable", date: fixture.now.addingTimeInterval(10))
+        fixture.feed = WidgetFeed(reading: unknown, minutes: 120)
+        let latest = await widget.update(at: unknown.date)
+        expect(latest.reading == unknown && latest.nextCheck == t.addingTimeInterval(7200), "latest host unknown is authoritative; increased interval takes effect")
+        fixture.feed = nil
+        fixture.now = t.addingTimeInterval(8000)
+        fixture.rateLimit = fixture.now.addingTimeInterval(12_000)
+        _ = await widget.update(at: fixture.now)
+        expect(fixture.providers == [true, true], "without a host feed standalone queries IPPure after its normal interval")
+        fixture.now = fixture.now.addingTimeInterval(7201)
+        fixture.rateLimit = nil
+        _ = await instance().update(at: fixture.now)
+        expect(fixture.providers == [true, true, false], "standalone 429 survives extension relaunch")
+        fixture.now = fixture.now.addingTimeInterval(7201)
+        fixture.feed = WidgetFeed(reading: initial, minutes: 1, retryAfter: fixture.now.addingTimeInterval(3600))
+        let limited = await widget.update(at: fixture.now)
+        expect(fixture.providers.last == false && limited.reading.source == "Cloudflare", "standalone honors an unexpired host rate limit")
     }
 
     static func main() async throws {
         incidentChecks()
         await pollingChecks()
+        try await detailChecks()
         try await widgetChecks()
         expect(ReleaseVersion("v1.10.0")! > ReleaseVersion("1.9.9")!, "compare release numbers numerically")
         expect(ReleaseVersion("0.2") == ReleaseVersion("v0.2.0"), "version aliases compare equally")
@@ -166,7 +264,7 @@ import Foundation
         expect(ClaudeProcesses.nativeCLI("/usr/local/bin/claude", home: "/Users/test"), "native Claude CLI")
         expect(ClaudeProcesses.nativeCLI("/Users/test/.local/share/claude/versions/2.1.5", home: "/Users/test"), "versioned Claude CLI")
         expect(!ClaudeProcesses.nativeCLI("/Applications/Tools/claude-helper", home: "/Users/test"), "unrelated helper")
-        print("PASS · widget refresh, polling, updates, saved Wi-Fi, probes, incident timing, cancellation, opt-out and CLI matching")
+        print("PASS · IPPure details, widget refresh, polling, updates, saved Wi-Fi, probes, incident timing, cancellation, opt-out and CLI matching")
         if CommandLine.arguments.contains("--live") {
             let reading = await EgressProbe().check(usingPrimary: true)
             print("Live HTTPS probe: \(reading.state.title) · \(reading.source) · \(reading.country)")

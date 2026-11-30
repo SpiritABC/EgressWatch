@@ -1,27 +1,26 @@
 import SwiftUI
 import ServiceManagement
 
+extension Notification.Name {
+    static let egressWatchDashboardClosed = Notification.Name("EgressWatch.dashboardClosed")
+}
+
 struct Dashboard: View {
     @ObservedObject var monitor: Monitor
     let askStop: () -> Void
     @AppStorage("showDesktopCard") private var showDesktopCard = false
     @Environment(\.colorScheme) private var colorScheme
     // The command-line SDK ships the State wrapper without the newer State macro plug-in.
-    private typealias IntervalDraft = State<String>
-    @IntervalDraft private var intervalText: String
-    @FocusState private var editingInterval: Bool
-
-    @MainActor init(monitor: Monitor, askStop: @escaping () -> Void) {
-        self.monitor = monitor
-        self.askStop = askStop
-        _intervalText = State(initialValue: String(monitor.pollMinutes))
-    }
+    private typealias IntervalDraft = State<String?>
+    @IntervalDraft private var intervalText: String? = nil
+    @FocusState private var intervalFieldFocused: Bool
 
     var body: some View {
         VStack(spacing: 0) {
             statusCard
             VStack(alignment: .leading, spacing: 13) {
                 if !monitor.activity.isEmpty || monitor.remaining != nil { incident }
+                ipDetails
                 group(title: "Network") {
                     row("timer", title: "Check interval", detail: intervalHint) {
                         intervalEditor
@@ -66,9 +65,8 @@ struct Dashboard: View {
         .frame(width: 528)
         .background(colorScheme == .dark ? Color(red: 0.105, green: 0.109, blue: 0.106)
                                         : Color(red: 0.955, green: 0.953, blue: 0.943))
-        .onChange(of: monitor.pollMinutes) { _, minutes in intervalText = String(minutes) }
-        .onChange(of: editingInterval) { _, focused in
-            if !focused { applyInterval() }
+        .onReceive(NotificationCenter.default.publisher(for: .egressWatchDashboardClosed, object: monitor)) { _ in
+            cancelInterval()
         }
     }
 
@@ -131,38 +129,110 @@ struct Dashboard: View {
     }
 
     private var numericInterval: Int? {
-        guard let value = Int(intervalText.trimmingCharacters(in: .whitespacesAndNewlines)),
+        guard let intervalText,
+              let value = Int(intervalText.trimmingCharacters(in: .whitespacesAndNewlines)),
               (1...1440).contains(value) else { return nil }
         return value
     }
 
     private var intervalHint: String {
-        numericInterval == nil ? "Enter a whole number from 1 to 1,440."
-                               : "Time between routine exit checks."
+        intervalText != nil && numericInterval == nil ? "Enter a whole number from 1 to 1,440."
+                                                     : "Time between routine exit checks."
     }
 
     private func applyInterval() {
         guard let value = numericInterval else { return }
         if value != monitor.pollMinutes { monitor.setPollMinutes(value) }
-        intervalText = String(value)
+        cancelInterval()
     }
 
-    private var intervalEditor: some View {
-        HStack(spacing: 5) {
-            TextField("Minutes", text: $intervalText)
-                .textFieldStyle(.roundedBorder)
-                .multilineTextAlignment(.trailing)
-                .font(.system(.body, design: .monospaced))
-                .frame(width: 66)
-                .focused($editingInterval)
-                .onSubmit { applyInterval() }
-                .accessibilityLabel("Check interval in minutes")
-                .help("Enter 1 to 1,440 minutes and press Return")
-            Text("min").font(.caption).foregroundStyle(.secondary)
-            Button("Apply", action: applyInterval)
-                .controlSize(.small)
-                .disabled(numericInterval == nil || numericInterval == monitor.pollMinutes)
+    private func cancelInterval() {
+        intervalFieldFocused = false
+        intervalText = nil
+    }
+
+    @ViewBuilder private var intervalEditor: some View {
+        if let draft = Binding($intervalText) {
+            HStack(spacing: 6) {
+                TextField("Minutes", text: draft)
+                    .textFieldStyle(.roundedBorder)
+                    .multilineTextAlignment(.trailing)
+                    .font(.system(.body, design: .monospaced))
+                    .frame(width: 58)
+                    .focused($intervalFieldFocused)
+                    .onAppear { intervalFieldFocused = true }
+                    .onSubmit { applyInterval() }
+                    .onExitCommand(perform: cancelInterval)
+                    .accessibilityLabel("Check interval in minutes")
+                    .help("Enter 1 to 1,440 minutes")
+                Text("min").font(.caption).foregroundStyle(.secondary)
+                Button("Cancel", action: cancelInterval)
+                    .keyboardShortcut(.cancelAction)
+                Button("Apply", action: applyInterval)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(numericInterval == nil)
+            }
+            .controlSize(.small)
+        } else {
+            HStack(spacing: 10) {
+                Text("\(monitor.pollMinutes) min").monospacedDigit()
+                    .accessibilityLabel("Every \(monitor.pollMinutes) minutes")
+                Button("Edit") { intervalText = String(monitor.pollMinutes) }
+                    .controlSize(.small)
+                    .accessibilityLabel("Edit check interval")
+            }
         }
+    }
+
+    private var ipDetails: some View {
+        let reading = monitor.reading
+        let details = reading.details
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("IP details").font(.system(size: 13, weight: .semibold)).foregroundStyle(.primary)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer()
+                if let details {
+                    let sampled = details.checkedAt.formatted(
+                        date: Calendar.current.isDateInToday(details.checkedAt) ? .omitted : .abbreviated,
+                        time: .shortened)
+                    let cached = reading.source != "IPPure" || reading.date.timeIntervalSince(details.checkedAt) > 2
+                    Text(cached ? "IPPure · Last sampled \(sampled)" : "IPPure · \(sampled)")
+                } else {
+                    Text("No IPPure data")
+                }
+            }
+            .font(.caption).foregroundStyle(.secondary)
+            HStack(alignment: .top, spacing: 0) {
+                detailValue("Type", value: details?.networkType)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Divider().padding(.horizontal, 12)
+                detailValue("City", value: details?.city)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Divider().padding(.horizontal, 12)
+                detailValue("Risk score", value: details?.riskScore.map { String($0) })
+                    .frame(width: 84, alignment: .leading)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 14).padding(.vertical, 10)
+            .background { EgressSurface() }
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(Color.secondary.opacity(0.14)) }
+        }
+    }
+
+    private func detailValue(_ title: String, value: String?) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title).font(.caption).foregroundStyle(.secondary)
+            Text(verbatim: value ?? "—")
+                .font(.system(size: 14, weight: .semibold)).monospacedDigit()
+                .foregroundStyle(value == nil ? .secondary : .primary)
+                .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                .help(value ?? "Unavailable from IPPure")
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title)
+        .accessibilityValue(value ?? "Unavailable from IPPure")
     }
 
     private var networkMenu: some View {

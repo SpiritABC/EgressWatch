@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import Combine
+import WidgetKit
 
 @main
 @MainActor final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
@@ -20,6 +21,7 @@ import Combine
     private var handledLaunchURL = false
     private var observation: AnyCancellable?
     private var updateObservation: AnyCancellable?
+    private var intervalObservation: AnyCancellable?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -56,6 +58,15 @@ import Combine
             self?.item.button?.toolTip = reading.state.title + " " + reading.ip
         }
         monitor.onIncident = { [weak self] in self?.showWindow() }
+        monitor.onReadingUpdated = { [weak self] reading in
+            guard let self else { return }
+            WidgetFeed.store(reading, minutes: self.monitor.pollMinutes, retryAfter: self.monitor.ippureRetryAfter)
+        }
+        intervalObservation = monitor.$pollMinutes.dropFirst().sink { [weak self] minutes in
+            guard let self else { return }
+            WidgetFeed.store(self.monitor.reading, minutes: minutes, retryAfter: self.monitor.ippureRetryAfter)
+            WidgetCenter.shared.reloadTimelines(ofKind: "EgressWatchStatus")
+        }
         monitor.start()
         syncDesktopCard()
         updates.start()
@@ -98,6 +109,7 @@ import Combine
             window.styleMask = [.titled, .closable, .miniaturizable]
             window.isReleasedWhenClosed = false
             window.center()
+            window.delegate = self
             self.window = window
         }
         monitor.refreshLogin()
@@ -146,7 +158,10 @@ import Combine
     }
 
     func windowWillClose(_ notification: Notification) {
-        if let panel = notification.object as? NSWindow, panel === confirmation?.window {
+        guard let panel = notification.object as? NSWindow else { return }
+        if panel === window {
+            NotificationCenter.default.post(name: .egressWatchDashboardClosed, object: monitor)
+        } else if panel === confirmation?.window {
             confirmation = nil
         }
     }

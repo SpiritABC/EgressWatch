@@ -11,8 +11,9 @@ struct Dashboard: View {
     @AppStorage("showDesktopCard") private var showDesktopCard = false
     @Environment(\.colorScheme) private var colorScheme
     // The command-line SDK ships the State wrapper without the newer State macro plug-in.
-    private typealias IntervalDraft = State<String?>
-    @IntervalDraft private var intervalText: String? = nil
+    private typealias EditorState<Value> = State<Value>
+    @EditorState private var intervalText = ""
+    @EditorState private var editingInterval = false
     @FocusState private var intervalFieldFocused: Bool
 
     var body: some View {
@@ -129,14 +130,13 @@ struct Dashboard: View {
     }
 
     private var numericInterval: Int? {
-        guard let intervalText,
-              let value = Int(intervalText.trimmingCharacters(in: .whitespacesAndNewlines)),
+        guard let value = Int(intervalText.trimmingCharacters(in: .whitespacesAndNewlines)),
               (1...1440).contains(value) else { return nil }
         return value
     }
 
     private var intervalHint: String {
-        intervalText != nil && numericInterval == nil ? "Enter a whole number from 1 to 1,440."
+        editingInterval && numericInterval == nil ? "Enter a whole number from 1 to 1,440."
                                                      : "Time between routine exit checks."
     }
 
@@ -148,13 +148,13 @@ struct Dashboard: View {
 
     private func cancelInterval() {
         intervalFieldFocused = false
-        intervalText = nil
+        editingInterval = false
     }
 
     @ViewBuilder private var intervalEditor: some View {
-        if let draft = Binding($intervalText) {
+        if editingInterval {
             HStack(spacing: 6) {
-                TextField("Minutes", text: draft)
+                TextField("Minutes", text: $intervalText)
                     .textFieldStyle(.roundedBorder)
                     .multilineTextAlignment(.trailing)
                     .font(.system(.body, design: .monospaced))
@@ -177,7 +177,10 @@ struct Dashboard: View {
             HStack(spacing: 10) {
                 Text("\(monitor.pollMinutes) min").monospacedDigit()
                     .accessibilityLabel("Every \(monitor.pollMinutes) minutes")
-                Button("Edit") { intervalText = String(monitor.pollMinutes) }
+                Button("Edit") {
+                    intervalText = String(monitor.pollMinutes)
+                    editingInterval = true
+                }
                     .controlSize(.small)
                     .accessibilityLabel("Edit check interval")
             }
